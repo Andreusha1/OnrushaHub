@@ -1650,7 +1650,14 @@ __onrusha_modules["Core/Window"] = function()
 	local function pointInside(guiObject, point)
 		if not guiObject or not guiObject.Parent or not guiObject.Visible then return false end
 		local position, size = guiObject.AbsolutePosition, guiObject.AbsoluteSize
-		return point.X >= position.X and point.X <= position.X + size.X and point.Y >= position.Y and point.Y <= position.Y + size.Y
+		local function contains(candidate)
+			return candidate.X >= position.X and candidate.X <= position.X + size.X and candidate.Y >= position.Y and candidate.Y <= position.Y + size.Y
+		end
+		if contains(point) then return true end
+		local inset = GuiService:GetGuiInset()
+		if contains(point - inset) then return true end
+		if contains(point + inset) then return true end
+		return false
 	end
 
 	local function createTab(ctx, rawOptions, isSystem)
@@ -1809,12 +1816,23 @@ __onrusha_modules["Core/Window"] = function()
 			end
 			local targetScroll
 			for _, scroll in ipairs({ leftScroll, rightScroll }) do
-				if scroll.Visible and scroll.ScrollingEnabled then
-					local position, size = scroll.AbsolutePosition, scroll.AbsoluteSize
-					if mouse.X >= position.X and mouse.X <= position.X + size.X and mouse.Y >= position.Y and mouse.Y <= position.Y + size.Y then
-						targetScroll = scroll
-						break
-					end
+				if scroll.Visible and scroll.ScrollingEnabled and pointInside(scroll, mouse) then
+					targetScroll = scroll
+					break
+				end
+			end
+			if not targetScroll and pointInside(page, mouse) then
+				local inset = GuiService:GetGuiInset()
+				local adjustedMouse = mouse - inset
+				local pageCenter = page.AbsolutePosition.X + page.AbsoluteSize.X * 0.5
+				local mouseX = mouse.X
+				if adjustedMouse.X >= page.AbsolutePosition.X and adjustedMouse.X <= page.AbsolutePosition.X + page.AbsoluteSize.X then mouseX = adjustedMouse.X end
+				if ctx._oneColumn or ctx._mobile or not rightScroll.Visible then
+					targetScroll = leftScroll
+				elseif mouseX < pageCenter then
+					targetScroll = leftScroll
+				else
+					targetScroll = rightScroll
 				end
 			end
 			if targetScroll and targetScroll.ScrollingEnabled then
