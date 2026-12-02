@@ -1563,6 +1563,7 @@ __onrusha_modules["Core/Window"] = function()
 	local Players = game:GetService("Players")
 	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
+	local ContextActionService = game:GetService("ContextActionService")
 	local GuiService = game:GetService("GuiService")
 	local Lighting = game:GetService("Lighting")
 	local RunService = game:GetService("RunService")
@@ -1831,64 +1832,62 @@ __onrusha_modules["Core/Window"] = function()
 			end
 			return points
 		end
-		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
-			if not page.Visible or ctx._destroyed then return end
-			if input.UserInputType == Enum.UserInputType.MouseMovement then
-				updateParentScrollCapture()
-				return
-			end
-			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+		local function resolveWheelTarget(input)
 			local targetScroll, targetKind
 			local points = getWheelPoints(input)
 			for _, point in ipairs(points) do
 				targetScroll, targetKind = getScrollHitAt(point)
 				if targetScroll then break end
 			end
-			if targetKind == "settings" then
-				leftScroll.ScrollingEnabled = false
-				rightScroll.ScrollingEnabled = false
-				return
+			if targetScroll then return targetScroll, targetKind end
+			local mousePoints = getMousePoints()
+			local pointer
+			for _, point in ipairs(points) do
+				if pointInside(page, point) then pointer = point; break end
 			end
+			if not pointer then
+				for _, point in ipairs(mousePoints) do
+					if pointInside(page, point) then pointer = point; break end
+				end
+			end
+			if not pointer then return nil end
+			local settingsScroll = getSettingsScrollUnderMouse()
+			if settingsScroll then return settingsScroll, "settings" end
+			if ctx._oneColumn or ctx._mobile then return leftScroll, "main" end
+			return pointer.X < page.AbsolutePosition.X + page.AbsoluteSize.X * 0.5 and leftScroll or rightScroll, "main"
+		end
+		local function applyWheelScroll(targetScroll, input)
+			if not targetScroll or not targetScroll.Parent or not targetScroll.Visible then return end
+			local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
+			local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
+			if maxY <= 0 then return end
+			local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
+			targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
+		end
+		local wheelActionName = "OnrushaWheel_" .. tostring(tab)
+		local function onWheelAction(_, inputState, input)
+			if inputState ~= Enum.UserInputState.Change or not page.Visible or ctx._destroyed then
+				return Enum.ContextActionResult.Pass
+			end
+			local targetScroll, targetKind = resolveWheelTarget(input)
+			if not targetScroll then return Enum.ContextActionResult.Pass end
 			if targetKind == "main" then
 				leftScroll.ScrollingEnabled = true
 				rightScroll.ScrollingEnabled = true
-			elseif targetKind == "popup" then
-				-- Popup lists are independent from the column underneath them.
-			else
-				-- Fallback for blank areas and executors that do not expose GUI hit testing.
-				local mousePoints = getMousePoints()
-				local overPage = false
-				local pointer
-				for _, point in ipairs(points) do
-					if pointInside(page, point) then overPage = true; pointer = point; break end
-				end
-				if not overPage then
-					for _, point in ipairs(mousePoints) do
-						if pointInside(page, point) then overPage = true; pointer = point; break end
-					end
-				end
-				if not overPage then return end
-				if getSettingsScrollUnderMouse() then
-					leftScroll.ScrollingEnabled = false
-					rightScroll.ScrollingEnabled = false
-					return
-				end
-				leftScroll.ScrollingEnabled = true
-				rightScroll.ScrollingEnabled = true
-				if ctx._oneColumn or ctx._mobile then
-					targetScroll = leftScroll
-				else
-					targetScroll = pointer.X < page.AbsolutePosition.X + page.AbsoluteSize.X * 0.5 and leftScroll or rightScroll
-				end
-				targetKind = "main"
+			elseif targetKind == "settings" then
+				leftScroll.ScrollingEnabled = false
+				rightScroll.ScrollingEnabled = false
 			end
-			if targetScroll and targetScroll.Visible then
-				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
-				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
-				if maxY > 0 then
-					local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
-					targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
-				end
+			applyWheelScroll(targetScroll, input)
+			return Enum.ContextActionResult.Sink
+		end
+		ContextActionService:BindActionAtPriority(wheelActionName, onWheelAction, false, 3000, Enum.UserInputType.MouseWheel)
+		ctx._cleanup:Add(function()
+			pcall(function() ContextActionService:UnbindAction(wheelActionName) end)
+		end)
+		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseMovement and page.Visible and not ctx._destroyed then
+				updateParentScrollCapture()
 			end
 		end)
 		ctx._cleanup:Add(wheelConnection)
