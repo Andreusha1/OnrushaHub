@@ -1109,6 +1109,12 @@ __onrusha_modules["Core/KeyGate"] = function()
 			ValidateUrl = tostring(keyGateOptions.ValidateUrl or options.ValidateUrl or "https://web-production-90f6b.up.railway.app/validate")
 		}
 		local discordUrl = tostring(keyGateOptions.DiscordUrl or options.DiscordUrl or "https://discord.com/invite/onrushahub")
+		if keyGateOptions.AutoDiscord ~= false then
+			local normalizedDiscordUrl = string.lower(discordUrl)
+			if string.find(normalizedDiscordUrl, "u3kmsah8qc", 1, true) or string.find(normalizedDiscordUrl, "dn85zz3y7c", 1, true) then
+				discordUrl = "https://discord.com/invite/onrushahub"
+			end
+		end
 		ui.KeyGate = { Enabled = ctx._keyGateEnabled, IsUnlocked = function() return not ctx._keyGateEnabled or ctx._keyUnlocked == true end }
 
 		local keyOverlay = make("Frame", { Name = "KeyGateOverlay", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(4, 5, 8), BackgroundTransparency = 0.2, BorderSizePixel = 0, Visible = false, ZIndex = 90 }, ctx.ScreenGui)
@@ -1812,8 +1818,9 @@ __onrusha_modules["Core/Window"] = function()
 				end
 			end
 			if targetScroll and targetScroll.ScrollingEnabled then
-				local maxY = math.max(0, targetScroll.AbsoluteCanvasSize.Y - targetScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 56, 0, maxY)
+				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
 				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
 			end
 		end)
