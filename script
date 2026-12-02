@@ -1,5 +1,5 @@
 --[=[
-Onrusha v2.5.42 — isolated keybind slot to prevent overlap with component controls
+Onrusha v2.5.43 — main column wheel hit-area fix
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
@@ -1650,14 +1650,7 @@ __onrusha_modules["Core/Window"] = function()
 	local function pointInside(guiObject, point)
 		if not guiObject or not guiObject.Parent or not guiObject.Visible then return false end
 		local position, size = guiObject.AbsolutePosition, guiObject.AbsoluteSize
-		local function contains(candidate)
-			return candidate.X >= position.X and candidate.X <= position.X + size.X and candidate.Y >= position.Y and candidate.Y <= position.Y + size.Y
-		end
-		if contains(point) then return true end
-		local inset = GuiService:GetGuiInset()
-		if contains(point - inset) then return true end
-		if contains(point + inset) then return true end
-		return false
+		return point.X >= position.X and point.X <= position.X + size.X and point.Y >= position.Y and point.Y <= position.Y + size.Y
 	end
 
 	local function createTab(ctx, rawOptions, isSystem)
@@ -1713,11 +1706,23 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		local page = make("Frame", { Name = "Page_" .. name:gsub("[^%w]", ""), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, ctx.PageHost)
 		tab.Page = page
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local function getMousePoints()
+			local raw = UserInputService:GetMouseLocation()
+			local inset = Vector2.zero
+			pcall(function() inset = GuiService:GetGuiInset() end)
+			return { raw, raw - inset }
+		end
+		local function isUnderMouse(guiObject)
+			for _, point in ipairs(getMousePoints()) do
+				if pointInside(guiObject, point) then return true end
+			end
+			return false
+		end
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
-		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(rightScroll, { ScrollBarImageColor3 = "Muted" })
 		local rightPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 2) }, rightScroll)
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
@@ -1742,7 +1747,7 @@ __onrusha_modules["Core/Window"] = function()
 			local mouse = UserInputService:GetMouseLocation()
 			local found
 			for _, descendant in ipairs(page:GetDescendants()) do
-				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
+				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and isUnderMouse(descendant) then
 					if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
 				end
 			end
@@ -1785,21 +1790,23 @@ __onrusha_modules["Core/Window"] = function()
 				return
 			end
 			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-			local mouse = UserInputService:GetMouseLocation()
-			local settingsScroll = getSettingsScrollUnderMouse()
-			if settingsScroll then
-				updateParentScrollCapture()
-				return
+			local mousePoints = getMousePoints()
+			local function underAnyPoint(guiObject)
+				for _, point in ipairs(mousePoints) do
+					if pointInside(guiObject, point) then return true end
+				end
+				return false
 			end
-			updateParentScrollCapture()
-			-- Open popup lists have priority over the page columns beneath them.
-			-- Returning here lets the nested ScrollingFrame handle its own wheel input.
+			-- Nested function settings always own the wheel while the pointer is over them.
+			local settingsScroll = getSettingsScrollUnderMouse()
+			if settingsScroll then return end
+			-- Popup option lists have priority over the columns behind them.
 			local popupScroll
 			for index = #(ctx._popupRecords or {}), 1, -1 do
 				local record = ctx._popupRecords[index]
-				if record.Popup and record.Popup.Visible and pointInside(record.Popup, mouse) then
+				if record.Popup and record.Popup.Visible and underAnyPoint(record.Popup) then
 					for _, descendant in ipairs(record.Popup:GetDescendants()) do
-						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
+						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and underAnyPoint(descendant) then
 							popupScroll = descendant
 							break
 						end
@@ -1807,35 +1814,31 @@ __onrusha_modules["Core/Window"] = function()
 				end
 				if popupScroll then break end
 			end
-			if popupScroll then
-				local canvasHeight = math.max(popupScroll.AbsoluteCanvasSize.Y, popupScroll.CanvasSize.Y.Offset)
-				local maxY = math.max(0, canvasHeight - popupScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(popupScroll.CanvasPosition.Y - input.Position.Z * 52, 0, maxY)
-				popupScroll.CanvasPosition = Vector2.new(popupScroll.CanvasPosition.X, nextY)
-				return
-			end
-			local targetScroll
-			for _, scroll in ipairs({ leftScroll, rightScroll }) do
-				if scroll.Visible and scroll.ScrollingEnabled and pointInside(scroll, mouse) then
-					targetScroll = scroll
-					break
+			local targetScroll = popupScroll
+			if not targetScroll then
+				for _, scroll in ipairs({ leftScroll, rightScroll }) do
+					if scroll.Visible and scroll.ScrollingEnabled and underAnyPoint(scroll) then
+						targetScroll = scroll
+						break
+					end
 				end
 			end
-			if not targetScroll and pointInside(page, mouse) then
-				local inset = GuiService:GetGuiInset()
-				local adjustedMouse = mouse - inset
-				local pageCenter = page.AbsolutePosition.X + page.AbsoluteSize.X * 0.5
-				local mouseX = mouse.X
-				if adjustedMouse.X >= page.AbsolutePosition.X and adjustedMouse.X <= page.AbsolutePosition.X + page.AbsoluteSize.X then mouseX = adjustedMouse.X end
-				if ctx._oneColumn or ctx._mobile or not rightScroll.Visible then
-					targetScroll = leftScroll
-				elseif mouseX < pageCenter then
+			-- Fallback for inset/scale edge cases: if the pointer is on the page but a
+			-- child hitbox misses by a few pixels, route to the column under its X position.
+			if not targetScroll and underAnyPoint(page) then
+				if ctx._oneColumn or ctx._mobile then
 					targetScroll = leftScroll
 				else
-					targetScroll = rightScroll
+					local pageX = page.AbsolutePosition.X
+					local pageWidth = page.AbsoluteSize.X
+					local pointerX = mousePoints[1].X
+					local inset = Vector2.zero
+					pcall(function() inset = GuiService:GetGuiInset() end)
+					if pointerX < pageX or pointerX > pageX + pageWidth then pointerX = pointerX - inset.X end
+					targetScroll = pointerX < pageX + pageWidth * 0.5 and leftScroll or rightScroll
 				end
 			end
-			if targetScroll and targetScroll.ScrollingEnabled then
+			if targetScroll and targetScroll.Visible and targetScroll.ScrollingEnabled then
 				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
 				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
 				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
@@ -3059,9 +3062,9 @@ __onrusha_modules["Core/Window"] = function()
 			ui:Notify({ Title = ok and "Configuration imported" or "Import failed", Description = ok and "The configuration has been applied." or tostring(err), Type = ok and "Success" or "Error" })
 		end)
 		local about = settingsTab:SectionCreate({ Name = "About", Side = "Left" })
-		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.42" })
+		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.43" })
 		about:ParagraphCreate({ Id = "system.info", Name = "Designed for Roblox Studio", Text = "A modular, responsive UI framework for games you develop. Visual effects and client settings never replace server-side validation." })
-		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.42", Text = "Moved the SET control into a dedicated compact slot at the far right of each component row. Reduced its width and shifted it away from Toggle, SliderToggle and action-button controls. The original component layout is otherwise preserved." })
+		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.43", Text = "Moved the SET control into a dedicated compact slot at the far right of each component row. Reduced its width and shifted it away from Toggle, SliderToggle and action-button controls. The original component layout is otherwise preserved." })
 		if settingsTab._refreshScroll then settingsTab._refreshScroll() end
 		task.defer(function()
 			RunService.Heartbeat:Wait()
@@ -3541,7 +3544,7 @@ __onrusha_modules["Core/Window"] = function()
 
 		local ui = {}
 		ctx.UI = ui
-		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.42"
+		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.43"
 		ui._settings = ctx._settings; ui._components = ctx._components; ui._tabs = ctx._tabs
 		local interfaceStyleRules = {
 			Classic = { Window = 5, Card = 5, Control = 4 }, Rounded = { Window = 18, Card = 12, Control = 8 },
@@ -8124,7 +8127,7 @@ __onrusha_modules["init"] = function()
 
 	local Onrusha = {
 		Name = "Onrusha",
-		Version = "2.5.42",
+		Version = "2.5.43",
         Config = OnrushaConfig,
 	}
 
