@@ -1783,6 +1783,54 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._cleanup:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshColumnCanvases))
 		refreshColumnCanvases()
 		tab._refreshScroll = refreshColumnCanvases
+		local function getScrollHitAt(point)
+			local ok, objects = pcall(function()
+				return GuiService:GetGuiObjectsAtPosition(math.floor(point.X), math.floor(point.Y))
+			end)
+			if not ok or type(objects) ~= "table" then return nil end
+			for _, hit in ipairs(objects) do
+				local current = hit
+				local depth = 0
+				while current and depth < 40 do
+					if current:IsA("ScrollingFrame") and current.Visible and current.ScrollingEnabled then
+						if current == leftScroll or current == rightScroll then
+							return current, "main"
+						end
+						if current.Name == "SettingsScroll" then
+							return current, "settings"
+						end
+						if current.Name == "OptionList" then
+							return current, "popup"
+						end
+					end
+					current = current.Parent
+					depth += 1
+				end
+			end
+			return nil
+		end
+		local function getWheelPoints(input)
+			local points = {}
+			local function add(point)
+				if typeof(point) ~= "Vector3" and typeof(point) ~= "Vector2" then return end
+				local candidate = Vector2.new(point.X, point.Y)
+				if candidate.X == 0 and candidate.Y == 0 then return end
+				for _, existing in ipairs(points) do
+					if (existing - candidate).Magnitude < 1 then return end
+				end
+				table.insert(points, candidate)
+			end
+			add(input.Position)
+			local raw = UserInputService:GetMouseLocation()
+			add(raw)
+			local inset = Vector2.zero
+			pcall(function() inset = GuiService:GetGuiInset() end)
+			add(raw - inset)
+			if typeof(input.Position) == "Vector3" then
+				add(Vector2.new(input.Position.X, input.Position.Y) - inset)
+			end
+			return points
+		end
 		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
 			if not page.Visible or ctx._destroyed then return end
 			if input.UserInputType == Enum.UserInputType.MouseMovement then
@@ -1790,59 +1838,57 @@ __onrusha_modules["Core/Window"] = function()
 				return
 			end
 			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-			local mousePoints = getMousePoints()
-			local function underAnyPoint(guiObject)
-				for _, point in ipairs(mousePoints) do
-					if pointInside(guiObject, point) then return true end
-				end
-				return false
+			local targetScroll, targetKind
+			local points = getWheelPoints(input)
+			for _, point in ipairs(points) do
+				targetScroll, targetKind = getScrollHitAt(point)
+				if targetScroll then break end
 			end
-			-- Nested function settings always own the wheel while the pointer is over them.
-			local settingsScroll = getSettingsScrollUnderMouse()
-			if settingsScroll then return end
-			-- Popup option lists have priority over the columns behind them.
-			local popupScroll
-			for index = #(ctx._popupRecords or {}), 1, -1 do
-				local record = ctx._popupRecords[index]
-				if record.Popup and record.Popup.Visible and underAnyPoint(record.Popup) then
-					for _, descendant in ipairs(record.Popup:GetDescendants()) do
-						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and underAnyPoint(descendant) then
-							popupScroll = descendant
-							break
-						end
+			if targetKind == "settings" then
+				leftScroll.ScrollingEnabled = false
+				rightScroll.ScrollingEnabled = false
+				return
+			end
+			if targetKind == "main" then
+				leftScroll.ScrollingEnabled = true
+				rightScroll.ScrollingEnabled = true
+			elseif targetKind == "popup" then
+				-- Popup lists are independent from the column underneath them.
+			else
+				-- Fallback for blank areas and executors that do not expose GUI hit testing.
+				local mousePoints = getMousePoints()
+				local overPage = false
+				local pointer
+				for _, point in ipairs(points) do
+					if pointInside(page, point) then overPage = true; pointer = point; break end
+				end
+				if not overPage then
+					for _, point in ipairs(mousePoints) do
+						if pointInside(page, point) then overPage = true; pointer = point; break end
 					end
 				end
-				if popupScroll then break end
-			end
-			local targetScroll = popupScroll
-			if not targetScroll then
-				for _, scroll in ipairs({ leftScroll, rightScroll }) do
-					if scroll.Visible and scroll.ScrollingEnabled and underAnyPoint(scroll) then
-						targetScroll = scroll
-						break
-					end
+				if not overPage then return end
+				if getSettingsScrollUnderMouse() then
+					leftScroll.ScrollingEnabled = false
+					rightScroll.ScrollingEnabled = false
+					return
 				end
-			end
-			-- Fallback for inset/scale edge cases: if the pointer is on the page but a
-			-- child hitbox misses by a few pixels, route to the column under its X position.
-			if not targetScroll and underAnyPoint(page) then
+				leftScroll.ScrollingEnabled = true
+				rightScroll.ScrollingEnabled = true
 				if ctx._oneColumn or ctx._mobile then
 					targetScroll = leftScroll
 				else
-					local pageX = page.AbsolutePosition.X
-					local pageWidth = page.AbsoluteSize.X
-					local pointerX = mousePoints[1].X
-					local inset = Vector2.zero
-					pcall(function() inset = GuiService:GetGuiInset() end)
-					if pointerX < pageX or pointerX > pageX + pageWidth then pointerX = pointerX - inset.X end
-					targetScroll = pointerX < pageX + pageWidth * 0.5 and leftScroll or rightScroll
+					targetScroll = pointer.X < page.AbsolutePosition.X + page.AbsoluteSize.X * 0.5 and leftScroll or rightScroll
 				end
+				targetKind = "main"
 			end
-			if targetScroll and targetScroll.Visible and targetScroll.ScrollingEnabled then
+			if targetScroll and targetScroll.Visible then
 				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
 				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
-				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
+				if maxY > 0 then
+					local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
+					targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
+				end
 			end
 		end)
 		ctx._cleanup:Add(wheelConnection)
