@@ -1,5 +1,5 @@
 --[=[
-Onrusha v2.5.43 — main column wheel hit-area fix
+Onrusha v2.5.43 — restored stable scrolling behavior
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
@@ -1563,7 +1563,6 @@ __onrusha_modules["Core/Window"] = function()
 	local Players = game:GetService("Players")
 	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
-	local ContextActionService = game:GetService("ContextActionService")
 	local GuiService = game:GetService("GuiService")
 	local Lighting = game:GetService("Lighting")
 	local RunService = game:GetService("RunService")
@@ -1707,23 +1706,11 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		local page = make("Frame", { Name = "Page_" .. name:gsub("[^%w]", ""), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, ctx.PageHost)
 		tab.Page = page
-		local function getMousePoints()
-			local raw = UserInputService:GetMouseLocation()
-			local inset = Vector2.zero
-			pcall(function() inset = GuiService:GetGuiInset() end)
-			return { raw, raw - inset }
-		end
-		local function isUnderMouse(guiObject)
-			for _, point in ipairs(getMousePoints()) do
-				if pointInside(guiObject, point) then return true end
-			end
-			return false
-		end
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
-		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(rightScroll, { ScrollBarImageColor3 = "Muted" })
 		local rightPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 2) }, rightScroll)
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
@@ -1748,7 +1735,7 @@ __onrusha_modules["Core/Window"] = function()
 			local mouse = UserInputService:GetMouseLocation()
 			local found
 			for _, descendant in ipairs(page:GetDescendants()) do
-				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and isUnderMouse(descendant) then
+				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
 					if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
 				end
 			end
@@ -1784,110 +1771,57 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._cleanup:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshColumnCanvases))
 		refreshColumnCanvases()
 		tab._refreshScroll = refreshColumnCanvases
-		local function getScrollHitAt(point)
-			local ok, objects = pcall(function()
-				return GuiService:GetGuiObjectsAtPosition(math.floor(point.X), math.floor(point.Y))
-			end)
-			if not ok or type(objects) ~= "table" then return nil end
-			for _, hit in ipairs(objects) do
-				local current = hit
-				local depth = 0
-				while current and depth < 40 do
-					if current:IsA("ScrollingFrame") and current.Visible and current.ScrollingEnabled then
-						if current == leftScroll or current == rightScroll then
-							return current, "main"
-						end
-						if current.Name == "SettingsScroll" then
-							return current, "settings"
-						end
-						if current.Name == "OptionList" then
-							return current, "popup"
+		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
+			if not page.Visible or ctx._destroyed then return end
+			if input.UserInputType == Enum.UserInputType.MouseMovement then
+				updateParentScrollCapture()
+				return
+			end
+			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+			local mouse = UserInputService:GetMouseLocation()
+			local settingsScroll = getSettingsScrollUnderMouse()
+			if settingsScroll then
+				updateParentScrollCapture()
+				return
+			end
+			updateParentScrollCapture()
+			-- Open popup lists have priority over the page columns beneath them.
+			-- Returning here lets the nested ScrollingFrame handle its own wheel input.
+			local popupScroll
+			for index = #(ctx._popupRecords or {}), 1, -1 do
+				local record = ctx._popupRecords[index]
+				if record.Popup and record.Popup.Visible and pointInside(record.Popup, mouse) then
+					for _, descendant in ipairs(record.Popup:GetDescendants()) do
+						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
+							popupScroll = descendant
+							break
 						end
 					end
-					current = current.Parent
-					depth += 1
+				end
+				if popupScroll then break end
+			end
+			if popupScroll then
+				local canvasHeight = math.max(popupScroll.AbsoluteCanvasSize.Y, popupScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - popupScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(popupScroll.CanvasPosition.Y - input.Position.Z * 52, 0, maxY)
+				popupScroll.CanvasPosition = Vector2.new(popupScroll.CanvasPosition.X, nextY)
+				return
+			end
+			local targetScroll
+			for _, scroll in ipairs({ leftScroll, rightScroll }) do
+				if scroll.Visible and scroll.ScrollingEnabled then
+					local position, size = scroll.AbsolutePosition, scroll.AbsoluteSize
+					if mouse.X >= position.X and mouse.X <= position.X + size.X and mouse.Y >= position.Y and mouse.Y <= position.Y + size.Y then
+						targetScroll = scroll
+						break
+					end
 				end
 			end
-			return nil
-		end
-		local function getWheelPoints(input)
-			local points = {}
-			local function add(point)
-				if typeof(point) ~= "Vector3" and typeof(point) ~= "Vector2" then return end
-				local candidate = Vector2.new(point.X, point.Y)
-				if candidate.X == 0 and candidate.Y == 0 then return end
-				for _, existing in ipairs(points) do
-					if (existing - candidate).Magnitude < 1 then return end
-				end
-				table.insert(points, candidate)
-			end
-			add(input.Position)
-			local raw = UserInputService:GetMouseLocation()
-			add(raw)
-			local inset = Vector2.zero
-			pcall(function() inset = GuiService:GetGuiInset() end)
-			add(raw - inset)
-			if typeof(input.Position) == "Vector3" then
-				add(Vector2.new(input.Position.X, input.Position.Y) - inset)
-			end
-			return points
-		end
-		local function resolveWheelTarget(input)
-			local targetScroll, targetKind
-			local points = getWheelPoints(input)
-			for _, point in ipairs(points) do
-				targetScroll, targetKind = getScrollHitAt(point)
-				if targetScroll then break end
-			end
-			if targetScroll then return targetScroll, targetKind end
-			local mousePoints = getMousePoints()
-			local pointer
-			for _, point in ipairs(points) do
-				if pointInside(page, point) then pointer = point; break end
-			end
-			if not pointer then
-				for _, point in ipairs(mousePoints) do
-					if pointInside(page, point) then pointer = point; break end
-				end
-			end
-			if not pointer then return nil end
-			local settingsScroll = getSettingsScrollUnderMouse()
-			if settingsScroll then return settingsScroll, "settings" end
-			if ctx._oneColumn or ctx._mobile then return leftScroll, "main" end
-			return pointer.X < page.AbsolutePosition.X + page.AbsoluteSize.X * 0.5 and leftScroll or rightScroll, "main"
-		end
-		local function applyWheelScroll(targetScroll, input)
-			if not targetScroll or not targetScroll.Parent or not targetScroll.Visible then return end
-			local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
-			local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
-			if maxY <= 0 then return end
-			local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
-			targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
-		end
-		local wheelActionName = "OnrushaWheel_" .. tostring(tab)
-		local function onWheelAction(_, inputState, input)
-			if inputState ~= Enum.UserInputState.Change or not page.Visible or ctx._destroyed then
-				return Enum.ContextActionResult.Pass
-			end
-			local targetScroll, targetKind = resolveWheelTarget(input)
-			if not targetScroll then return Enum.ContextActionResult.Pass end
-			if targetKind == "main" then
-				leftScroll.ScrollingEnabled = true
-				rightScroll.ScrollingEnabled = true
-			elseif targetKind == "settings" then
-				leftScroll.ScrollingEnabled = false
-				rightScroll.ScrollingEnabled = false
-			end
-			applyWheelScroll(targetScroll, input)
-			return Enum.ContextActionResult.Sink
-		end
-		ContextActionService:BindActionAtPriority(wheelActionName, onWheelAction, false, 3000, Enum.UserInputType.MouseWheel)
-		ctx._cleanup:Add(function()
-			pcall(function() ContextActionService:UnbindAction(wheelActionName) end)
-		end)
-		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseMovement and page.Visible and not ctx._destroyed then
-				updateParentScrollCapture()
+			if targetScroll and targetScroll.ScrollingEnabled then
+				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
+				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
 			end
 		end)
 		ctx._cleanup:Add(wheelConnection)
@@ -3109,7 +3043,7 @@ __onrusha_modules["Core/Window"] = function()
 		local about = settingsTab:SectionCreate({ Name = "About", Side = "Left" })
 		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.43" })
 		about:ParagraphCreate({ Id = "system.info", Name = "Designed for Roblox Studio", Text = "A modular, responsive UI framework for games you develop. Visual effects and client settings never replace server-side validation." })
-		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.43", Text = "Moved the SET control into a dedicated compact slot at the far right of each component row. Reduced its width and shifted it away from Toggle, SliderToggle and action-button controls. The original component layout is otherwise preserved." })
+		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.43", Text = "Restored the previous stable main-column scrolling behavior. Existing Discord invite updates and other interface fixes are preserved." })
 		if settingsTab._refreshScroll then settingsTab._refreshScroll() end
 		task.defer(function()
 			RunService.Heartbeat:Wait()
