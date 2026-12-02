@@ -1,5 +1,5 @@
 --[=[
-Onrusha — main page mouse-wheel coordinate fix
+Onrusha v2.5.42 — isolated keybind slot to prevent overlap with component controls
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
@@ -1717,29 +1717,26 @@ __onrusha_modules["Core/Window"] = function()
 		tab._leftScroll, tab._rightScroll = leftScroll, rightScroll
 		tab._leftLayout, tab._rightLayout = leftLayout, rightLayout
 		local function updateColumnCanvas(scroll, layout, padding)
-			-- Let Roblox calculate the canvas from the UIListLayout and its content.
-			-- Mixing a manually assigned CanvasSize with AutomaticCanvasSize caused
-			-- the main columns to receive an incorrect/unstable scroll range.
-			if scroll and scroll.Parent then
-				scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+			if not scroll or not layout or not scroll.Parent then return end
+			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
+			for _, child in ipairs(scroll:GetChildren()) do
+				if child:IsA("GuiObject") and child ~= layout and child ~= padding and child.Visible then
+					contentHeight = math.max(contentHeight, math.ceil(child.Position.Y.Offset + child.AbsoluteSize.Y))
+				end
 			end
-		end
-		local function getMousePoints()
-			local raw = UserInputService:GetMouseLocation()
-			local inset = GuiService:GetGuiInset()
-			return { raw, raw - inset }
+			local paddingHeight = (padding.PaddingTop.Offset or 0) + (padding.PaddingBottom.Offset or 0)
+			local canvasHeight = math.max(0, contentHeight + paddingHeight + 4)
+			local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
+			if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
+			local maxCanvasY = math.max(0, math.max(canvasHeight, scroll.AbsoluteCanvasSize.Y) - scroll.AbsoluteSize.Y)
+			if scroll.CanvasPosition.Y > maxCanvasY then scroll.CanvasPosition = Vector2.new(0, maxCanvasY) end
 		end
 		local function getSettingsScrollUnderMouse()
+			local mouse = UserInputService:GetMouseLocation()
 			local found
-			local points = getMousePoints()
 			for _, descendant in ipairs(page:GetDescendants()) do
-				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled then
-					for _, point in ipairs(points) do
-						if pointInside(descendant, point) then
-							if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
-							break
-						end
-					end
+				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
+					if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
 				end
 			end
 			return found
@@ -1774,15 +1771,60 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._cleanup:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshColumnCanvases))
 		refreshColumnCanvases()
 		tab._refreshScroll = refreshColumnCanvases
-		-- Do not manually move CanvasPosition or sink MouseWheel here.
-		-- Native ScrollingFrame input is smoother and avoids the camera zoom conflict.
-		-- Only switch the parent columns off while the pointer is over an inner settings list.
-		local pointerConnection = UserInputService.InputChanged:Connect(function(input)
-			if input.UserInputType == Enum.UserInputType.MouseMovement and page.Visible and not ctx._destroyed then
+		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
+			if not page.Visible or ctx._destroyed then return end
+			if input.UserInputType == Enum.UserInputType.MouseMovement then
 				updateParentScrollCapture()
+				return
+			end
+			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+			local mouse = UserInputService:GetMouseLocation()
+			local settingsScroll = getSettingsScrollUnderMouse()
+			if settingsScroll then
+				updateParentScrollCapture()
+				return
+			end
+			updateParentScrollCapture()
+			-- Open popup lists have priority over the page columns beneath them.
+			-- Returning here lets the nested ScrollingFrame handle its own wheel input.
+			local popupScroll
+			for index = #(ctx._popupRecords or {}), 1, -1 do
+				local record = ctx._popupRecords[index]
+				if record.Popup and record.Popup.Visible and pointInside(record.Popup, mouse) then
+					for _, descendant in ipairs(record.Popup:GetDescendants()) do
+						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
+							popupScroll = descendant
+							break
+						end
+					end
+				end
+				if popupScroll then break end
+			end
+			if popupScroll then
+				local canvasHeight = math.max(popupScroll.AbsoluteCanvasSize.Y, popupScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - popupScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(popupScroll.CanvasPosition.Y - input.Position.Z * 52, 0, maxY)
+				popupScroll.CanvasPosition = Vector2.new(popupScroll.CanvasPosition.X, nextY)
+				return
+			end
+			local targetScroll
+			for _, scroll in ipairs({ leftScroll, rightScroll }) do
+				if scroll.Visible and scroll.ScrollingEnabled then
+					local position, size = scroll.AbsolutePosition, scroll.AbsoluteSize
+					if mouse.X >= position.X and mouse.X <= position.X + size.X and mouse.Y >= position.Y and mouse.Y <= position.Y + size.Y then
+						targetScroll = scroll
+						break
+					end
+				end
+			end
+			if targetScroll and targetScroll.ScrollingEnabled then
+				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
+				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
 			end
 		end)
-		ctx._cleanup:Add(pointerConnection)
+		ctx._cleanup:Add(wheelConnection)
 		if ctx._oneColumn or ctx._mobile then leftScroll.Size = UDim2.new(1, 0, 1, 0); rightScroll.Visible = false end
 		tab._defaultParent = leftScroll
 
