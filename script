@@ -1,5 +1,5 @@
 --[=[
-Onrusha v2.5.42 — isolated keybind slot to prevent overlap with component controls
+Onrusha — main page mouse-wheel coordinate fix
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
@@ -1732,7 +1732,8 @@ __onrusha_modules["Core/Window"] = function()
 			if scroll.CanvasPosition.Y > maxCanvasY then scroll.CanvasPosition = Vector2.new(0, maxCanvasY) end
 		end
 		local function getSettingsScrollUnderMouse()
-			local mouse = UserInputService:GetMouseLocation()
+			local topLeftInset = GuiService:GetGuiInset()
+			local mouse = UserInputService:GetMouseLocation() - topLeftInset
 			local found
 			for _, descendant in ipairs(page:GetDescendants()) do
 				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
@@ -1778,7 +1779,8 @@ __onrusha_modules["Core/Window"] = function()
 				return
 			end
 			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-			local mouse = UserInputService:GetMouseLocation()
+			local topLeftInset = GuiService:GetGuiInset()
+			local mouse = UserInputService:GetMouseLocation() - topLeftInset
 			local settingsScroll = getSettingsScrollUnderMouse()
 			if settingsScroll then
 				updateParentScrollCapture()
