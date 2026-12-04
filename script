@@ -1746,16 +1746,18 @@ __onrusha_modules["Core/Window"] = function()
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
+			local scrollTop = scroll.AbsolutePosition.Y
 			for _, child in ipairs(scroll:GetChildren()) do
 				if child:IsA("GuiObject") and child ~= layout and child ~= padding and child.Visible then
-					contentHeight = math.max(contentHeight, math.ceil(child.Position.Y.Offset + child.AbsoluteSize.Y))
+					local bottom = child.AbsolutePosition.Y - scrollTop + child.AbsoluteSize.Y
+					contentHeight = math.max(contentHeight, math.ceil(bottom))
 				end
 			end
 			local paddingHeight = (padding.PaddingTop.Offset or 0) + (padding.PaddingBottom.Offset or 0)
-			local canvasHeight = math.max(0, contentHeight + paddingHeight + 4)
-			local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
+			local canvasHeight = math.max(0, contentHeight + paddingHeight + 14)
+			local desiredCanvas = UDim2.new(0, 0, 0, canvasHeight)
 			if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
-			local maxCanvasY = math.max(0, math.max(canvasHeight, scroll.AbsoluteCanvasSize.Y) - scroll.AbsoluteSize.Y)
+			local maxCanvasY = math.max(0, canvasHeight - scroll.AbsoluteSize.Y)
 			if scroll.CanvasPosition.Y > maxCanvasY then scroll.CanvasPosition = Vector2.new(0, maxCanvasY) end
 		end
 		local function getSettingsScrollUnderMouse()
