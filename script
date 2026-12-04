@@ -1733,7 +1733,7 @@ __onrusha_modules["Core/Window"] = function()
 			end
 			return false
 		end
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
@@ -1746,15 +1746,16 @@ __onrusha_modules["Core/Window"] = function()
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
+			local canvasOffset = scroll.CanvasPosition.Y
 			local scrollTop = scroll.AbsolutePosition.Y
 			for _, child in ipairs(scroll:GetChildren()) do
 				if child:IsA("GuiObject") and child ~= layout and child ~= padding and child.Visible then
-					local bottom = child.AbsolutePosition.Y - scrollTop + child.AbsoluteSize.Y
+					local bottom = child.AbsolutePosition.Y - scrollTop + canvasOffset + child.AbsoluteSize.Y
 					contentHeight = math.max(contentHeight, math.ceil(bottom))
 				end
 			end
-			local paddingHeight = (padding.PaddingTop.Offset or 0) + (padding.PaddingBottom.Offset or 0)
-			local canvasHeight = math.max(0, contentHeight + paddingHeight + 14)
+			local paddingHeight = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
+			local canvasHeight = math.max(0, contentHeight + paddingHeight + 24)
 			local desiredCanvas = UDim2.new(0, 0, 0, canvasHeight)
 			if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
 			local maxCanvasY = math.max(0, canvasHeight - scroll.AbsoluteSize.Y)
@@ -1858,7 +1859,7 @@ __onrusha_modules["Core/Window"] = function()
 			if targetScroll and targetScroll.Visible and targetScroll.ScrollingEnabled then
 				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
 				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
+				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 90, 0, maxY)
 				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
 			end
 		end)
