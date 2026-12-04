@@ -1,5 +1,5 @@
 --[=[
-Onrusha v2.5.43 — restored stable scrolling behavior
+Onrusha v2.5.48 — community Config Library integration
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
@@ -220,13 +220,14 @@ __onrusha_modules["Core/ConfigManager"] = function()
 			local palette = decodeValue(config.ThemePalette)
 			if type(palette) == "table" then pcall(function() self._owner:CreateTheme(config.Theme, palette) end) end
 		end
-		if config.Theme then self._owner:SetTheme(config.Theme) end
-		if type(config.Scale) == "number" then self._owner:SetScale(config.Scale) end
+		if type(config.Theme) == "string" then pcall(function() self._owner:SetTheme(config.Theme) end) end
+		if type(config.Scale) == "number" and config.Scale == config.Scale then pcall(function() self._owner:SetScale(math.clamp(config.Scale, 0.65, 1.02)) end) end
 		local position = decodeValue(config.Position)
-		if typeof(position) == "UDim2" then self._owner:SetPosition(position) end
+		if typeof(position) == "UDim2" then pcall(function() self._owner:SetPosition(position) end) end
 		local settings = decodeValue(config.Settings)
 		if type(settings) == "table" then
-			for key, value in pairs(settings) do self._owner._settings[key] = value end
+            local allowedSettings = { AnimationsEnabled = true, AnimationSpeed = true, ReducedMotion = true, CompactMode = true, ShowDescriptions = true, RememberLastTab = true, BlurEnabled = true, BlurStrength = true, WindowParticles = true, WindowParticleStyle = true, WindowParticleSize = true, WindowParticleSpread = true, WindowParticleLifetime = true, WindowParticleGlow = true, WindowParticleTrails = true, DragEffectEnabled = true, DragOutlineEnabled = true, DragMode = true, DragEffectStyle = true, DragEffectIntensity = true, DragEffectSize = true, DragEffectLifetime = true, DragEffectGlow = true, DragEffectTrails = true, DragEffectColor = true, LowPerformance = true, HUDEnabled = true, HUDScale = true, HUDDock = true, HUDParticlesEnabled = true, HUDActiveFunctionsEnabled = true, HUDActivePosition = true, StreamerMode = true, InterfaceStyle = true, NavigationMode = true, NavigationPosition = true, NavigationDisplay = true, NavigationAlignment = true, MulticolorTabAccents = true, SeasonalUI = true, UIShadowEnabled = true, MuteSounds = true, SoundVolume = true, HoverVolume = true, ClickVolume = true, WindowSize = true, LastTab = true }
+			for key, value in pairs(settings) do if allowedSettings[key] then self._owner._settings[key] = value end end
 			if type(settings.WindowSize) == "table" and type(self._owner.SetWindowSize) == "function" then pcall(function() self._owner:SetWindowSize(settings.WindowSize) end) end
 			if type(settings.InterfaceStyle) == "string" and type(self._owner.SetInterfaceStyle) == "function" then pcall(function() self._owner:SetInterfaceStyle(settings.InterfaceStyle) end) end
 			if type(settings.NavigationPosition) == "string" or type(settings.NavigationDisplay) == "string" or type(settings.NavigationAlignment) == "string" then pcall(function() self._owner:SetNavigation({ Position = settings.NavigationPosition, Display = settings.NavigationDisplay, Alignment = settings.NavigationAlignment }) end) end
@@ -293,6 +294,14 @@ __onrusha_modules["Core/ConfigManager"] = function()
 		if not ok or type(decoded) ~= "table" or type(decoded.Values) ~= "table" then
 			return false, "Invalid Onrusha configuration JSON"
 		end
+        local allowedFields = { Version = true, Name = true, Theme = true, ThemePalette = true, Scale = true, Position = true, Values = true, Settings = true }
+        for key in pairs(decoded) do if not allowedFields[key] then return false, "Configuration contains an unsupported field: " .. tostring(key) end end
+        if decoded.Theme ~= nil and type(decoded.Theme) ~= "string" then return false, "Invalid theme value" end
+        if decoded.ThemePalette ~= nil and type(decoded.ThemePalette) ~= "table" then return false, "Invalid theme palette" end
+        if decoded.Scale ~= nil and (type(decoded.Scale) ~= "number" or decoded.Scale ~= decoded.Scale) then return false, "Invalid scale value" end
+        if decoded.Settings ~= nil and type(decoded.Settings) ~= "table" then return false, "Invalid settings block" end
+        if decoded.Name ~= nil and type(decoded.Name) ~= "string" then return false, "Invalid config name" end
+        for id in pairs(decoded.Values) do if type(id) ~= "string" or #id > 128 then return false, "Invalid component identifier" end end
 		name = name or decoded.Name or "Imported"
 		if type(name) ~= "string" or name:gsub("%s", "") == "" then return false, "Invalid configuration name" end
 		decoded.Name = name
@@ -1158,15 +1167,15 @@ __onrusha_modules["Core/KeyGate"] = function()
 		local keyInputShell = make("Frame", { Position = UDim2.new(0, 28, 0, 207), Size = UDim2.new(1, -56, 0, 53), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyInputShell, { BackgroundColor3 = "Card" }); corner(keyInputShell, 12)
 		local keyInputStroke = make("UIStroke", { Thickness = 1.2, Transparency = 0.2 }, keyInputShell); theme:Bind(keyInputStroke, { Color = "Border" })
 		local keyInputIcon = make("ImageLabel", { Name = "KeyInputIcon", Position = UDim2.fromOffset(14, 17), Size = UDim2.fromOffset(19, 19), BackgroundTransparency = 1, Image = "rbxassetid://116918931002434", ImageColor3 = theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit, ZIndex = 94 }, keyInputShell)
-		local keyInput = make("TextBox", { Name = "KeyInput", Position = UDim2.fromOffset(43, 0), Size = UDim2.new(1, -58, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "", PlaceholderText = "Enter your access key", ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.GothamBold, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyInputShell); theme:Bind(keyInput, { TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" })
+		local keyInput = make("TextBox", { Name = "KeyInput", Position = UDim2.fromOffset(43, 0), Size = UDim2.new(1, -58, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "", PlaceholderText = "Enter your access key", ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.GothamMedium, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyInputShell); theme:Bind(keyInput, { TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" })
 		local verifyButton = make("TextButton", { Name = "VerifyKey", Position = UDim2.new(0, 28, 0, 274), Size = UDim2.new(1, -56, 0, 49), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "UNLOCK ONRUSHA", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 92 }, keyPanel); theme:Bind(verifyButton, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(verifyButton, 12)
 		local verifyGradient = make("UIGradient", { Rotation = 0 }, verifyButton); theme:Bind(verifyGradient, { Color = function(palette) return ColorSequence.new(palette.Accent, palette.Hover) end })
 		local keyDivider = make("Frame", { Position = UDim2.new(0, 28, 0, 339), Size = UDim2.new(1, -56, 0, 1), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyDivider, { BackgroundColor3 = "Border" })
 		local discordCaption = themedText(keyPanel, theme, "JOIN THE COMMUNITY FOR A KEY", 13, "SecondaryText", true); discordCaption.TextXAlignment = Enum.TextXAlignment.Center; discordCaption.Position = UDim2.new(0, 28, 0, 350); discordCaption.Size = UDim2.new(1, -56, 0, 16); discordCaption.ZIndex = 93
-		local discordButton = make("TextButton", { Name = "DiscordButton", Position = UDim2.new(0, 28, 0, 371), Size = UDim2.new(1, -56, 0, 41), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "COPY DISCORD INVITE", Font = Enum.Font.GothamBold, TextScaled = true, ZIndex = 92 }, keyPanel); theme:Bind(discordButton, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(discordButton, 11)
+		local discordButton = make("TextButton", { Name = "DiscordButton", Position = UDim2.new(0, 28, 0, 371), Size = UDim2.new(1, -56, 0, 41), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "COPY DISCORD INVITE", Font = Enum.Font.GothamMedium, TextScaled = true, ZIndex = 92 }, keyPanel); theme:Bind(discordButton, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(discordButton, 11)
 
 		local discordStroke = make("UIStroke", { Thickness = 1.1, Transparency = 0.25 }, discordButton); theme:Bind(discordStroke, { Color = "Border" })
-		local discordLink = make("TextBox", { Name = "DiscordLink", Position = UDim2.new(0, 28, 0, 415), Size = UDim2.new(1, -56, 0, 27), BackgroundTransparency = 0.24, BorderSizePixel = 0, Text = discordUrl, ClearTextOnFocus = false, TextEditable = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.GothamBold, TextScaled = true, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyPanel); theme:Bind(discordLink, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(discordLink, 7)
+		local discordLink = make("TextBox", { Name = "DiscordLink", Position = UDim2.new(0, 28, 0, 415), Size = UDim2.new(1, -56, 0, 27), BackgroundTransparency = 0.24, BorderSizePixel = 0, Text = discordUrl, ClearTextOnFocus = false, TextEditable = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.Gotham, TextScaled = true, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyPanel); theme:Bind(discordLink, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(discordLink, 7)
 		cleanup:Add(discordLink:GetPropertyChangedSignal("Text"):Connect(function()
 			if discordLink.Parent and discordLink.Text ~= discordUrl then discordLink.Text = discordUrl end
 		end))
@@ -1357,6 +1366,12 @@ __onrusha_modules["Core/KeyGate"] = function()
 			end
 			return ""
 		end
+
+        ctx._getConfigLibraryCredentials = function()
+            local key = readLicenseKey()
+            if key == "" then key = keyGateConfig.SavedKey end
+            return { Requester = getLicenseRequester(), Key = key, HWID = getLicenseHWID(), HttpService = keyGateConfig.HttpService, ValidateUrl = keyGateConfig.ValidateUrl }
+        end
 
 		local function finishKeyUnlock(key, expiresIn)
 			if ctx._destroyed then
@@ -1588,7 +1603,7 @@ __onrusha_modules["Core/Window"] = function()
 		return make("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, parent)
 	end
 	local function themedText(parent, theme, text, size, token, bold)
-		local label = make("TextLabel", { BackgroundTransparency = 1, Text = text or "", Font = bold and Enum.Font.GothamBold or Enum.Font.GothamBold, TextSize = (size or 13) + ((size or 13) >= 11 and 2 or 0), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
+		local label = make("TextLabel", { BackgroundTransparency = 1, Text = text or "", Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium, TextSize = (size or 13) + ((size or 13) >= 11 and 2 or 0), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
 		theme:Bind(label, { TextColor3 = token or "Text" })
 		return label
 	end
@@ -1706,71 +1721,28 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		local page = make("Frame", { Name = "Page_" .. name:gsub("[^%w]", ""), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, ctx.PageHost)
 		tab.Page = page
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local function getMousePoints()
+			local raw = UserInputService:GetMouseLocation()
+			local inset = Vector2.zero
+			pcall(function() inset = GuiService:GetGuiInset() end)
+			return { raw, raw - inset }
+		end
+		local function isUnderMouse(guiObject)
+			for _, point in ipairs(getMousePoints()) do
+				if pointInside(guiObject, point) then return true end
+			end
+			return false
+		end
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
-		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(rightScroll, { ScrollBarImageColor3 = "Muted" })
 		local rightPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 2) }, rightScroll)
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
 		tab._leftScroll, tab._rightScroll = leftScroll, rightScroll
 		tab._leftLayout, tab._rightLayout = leftLayout, rightLayout
-		tab._subDefinitions, tab._subButtons, tab._activeSub = {}, {}, nil
-		tab._subBar = make("ScrollingFrame", { Name = "SubTabBar", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 42), Visible = false, ZIndex = 5, CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ScrollingEnabled = true, ScrollBarThickness = 0, Active = true, ClipsDescendants = true }, page)
-		make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Center }, tab._subBar)
-		make("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2) }, tab._subBar)
-		local function selectSubTab(key)
-			if not tab._subButtons[key] then return false end
-			tab._activeSub = key
-			for subKey, button in pairs(tab._subButtons) do
-				local active = subKey == key
-				button.BackgroundTransparency = active and 0.04 or 0.72
-				button.TextColor3 = active and ctx.Theme:Get().Text or ctx.Theme:Get().SecondaryText
-				local outline = button:FindFirstChildOfClass("UIStroke")
-				if outline then outline.Transparency = active and 0.18 or 0.78; outline.Thickness = active and 1.35 or 1 end
-			end
-			for _, section in ipairs(tab._sections) do
-				if section.Frame and section.Frame.Parent then section.Frame.Visible = section.SubKey == nil or section.SubKey == key end
-			end
-			if tab._refreshScroll then tab._refreshScroll() end
-			return true
-		end
-		tab.SelectSub = function(self, key) return selectSubTab(tostring(key)) end
-		tab.SubTabs = function(self, definitions)
-			for _, button in pairs(tab._subButtons) do if button and button.Parent then button:Destroy() end end
-			table.clear(tab._subButtons)
-			tab._subDefinitions = {}
-			for index, definition in ipairs(definitions or {}) do
-				if type(definition) == "string" then definition = {Key = definition, Name = definition} end
-				if type(definition) == "table" then
-					local key = tostring(definition.Key or definition.key or definition.Name or definition.name or "")
-					local label = tostring(definition.Name or definition.name or definition.Label or definition.label or key)
-					if key ~= "" then
-						table.insert(tab._subDefinitions, {Key = key, Name = label})
-						local button = make("TextButton", {Name = "SubTab_" .. key:gsub("[^%w]", ""), BackgroundColor3 = ctx.Theme:Get().Hover, BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = string.upper(label), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = ctx.Theme:Get().SecondaryText, Size = UDim2.fromOffset(math.clamp(#label * 8 + 34, 92, 164), 35), LayoutOrder = index, ZIndex = 6}, tab._subBar)
-						corner(button, 9)
-						local outline = make("UIStroke", {Thickness = 1, Transparency = 0.78}, button)
-						ctx.Theme:Bind(outline, {Color = "Border"})
-						tab._subButtons[key] = button
-						ctx._cleanup:Add(button.Activated:Connect(function() selectSubTab(key) end))
-					end
-				end
-			end
-			if #tab._subDefinitions == 0 then
-				tab._subBar.Visible = false
-				leftScroll.Position, rightScroll.Position = UDim2.fromOffset(0, 0), UDim2.new(0.5, 5, 0, 0)
-				leftScroll.Size, rightScroll.Size = UDim2.new(0.5, -5, 1, 0), UDim2.new(0.5, -5, 1, 0)
-				return tab
-			end
-			tab._subBar.Visible = true
-			leftScroll.Position, rightScroll.Position = UDim2.fromOffset(0, 48), UDim2.new(0.5, 5, 0, 48)
-			leftScroll.Size, rightScroll.Size = UDim2.new(0.5, -5, 1, -48), UDim2.new(0.5, -5, 1, -48)
-			if ctx._oneColumn or ctx._mobile then leftScroll.Size = UDim2.new(1, 0, 1, -48); rightScroll.Visible = false end
-			selectSubTab(tab._subDefinitions[1].Key)
-			if tab._refreshScroll then tab._refreshScroll() end
-			return tab
-		end
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
@@ -1790,10 +1762,8 @@ __onrusha_modules["Core/Window"] = function()
 			local mouse = UserInputService:GetMouseLocation()
 			local found
 			for _, descendant in ipairs(page:GetDescendants()) do
-				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
-					local canvasHeight = math.max(descendant.AbsoluteCanvasSize.Y, descendant.CanvasSize.Y.Offset)
-					local maxScroll = math.max(0, canvasHeight - descendant.AbsoluteSize.Y)
-					if maxScroll > 2 and (not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y) then found = descendant end
+				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and isUnderMouse(descendant) then
+					if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
 				end
 			end
 			return found
@@ -1835,21 +1805,23 @@ __onrusha_modules["Core/Window"] = function()
 				return
 			end
 			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-			local mouse = UserInputService:GetMouseLocation()
-			local settingsScroll = getSettingsScrollUnderMouse()
-			if settingsScroll then
-				updateParentScrollCapture()
-				return
+			local mousePoints = getMousePoints()
+			local function underAnyPoint(guiObject)
+				for _, point in ipairs(mousePoints) do
+					if pointInside(guiObject, point) then return true end
+				end
+				return false
 			end
-			updateParentScrollCapture()
-			-- Open popup lists have priority over the page columns beneath them.
-			-- Returning here lets the nested ScrollingFrame handle its own wheel input.
+			-- Nested function settings always own the wheel while the pointer is over them.
+			local settingsScroll = getSettingsScrollUnderMouse()
+			if settingsScroll then return end
+			-- Popup option lists have priority over the columns behind them.
 			local popupScroll
 			for index = #(ctx._popupRecords or {}), 1, -1 do
 				local record = ctx._popupRecords[index]
-				if record.Popup and record.Popup.Visible and pointInside(record.Popup, mouse) then
+				if record.Popup and record.Popup.Visible and underAnyPoint(record.Popup) then
 					for _, descendant in ipairs(record.Popup:GetDescendants()) do
-						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
+						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and underAnyPoint(descendant) then
 							popupScroll = descendant
 							break
 						end
@@ -1857,24 +1829,31 @@ __onrusha_modules["Core/Window"] = function()
 				end
 				if popupScroll then break end
 			end
-			if popupScroll then
-				local canvasHeight = math.max(popupScroll.AbsoluteCanvasSize.Y, popupScroll.CanvasSize.Y.Offset)
-				local maxY = math.max(0, canvasHeight - popupScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(popupScroll.CanvasPosition.Y - input.Position.Z * 52, 0, maxY)
-				popupScroll.CanvasPosition = Vector2.new(popupScroll.CanvasPosition.X, nextY)
-				return
-			end
-			local targetScroll
-			for _, scroll in ipairs({ leftScroll, rightScroll }) do
-				if scroll.Visible and scroll.ScrollingEnabled then
-					local position, size = scroll.AbsolutePosition, scroll.AbsoluteSize
-					if mouse.X >= position.X and mouse.X <= position.X + size.X and mouse.Y >= position.Y and mouse.Y <= position.Y + size.Y then
+			local targetScroll = popupScroll
+			if not targetScroll then
+				for _, scroll in ipairs({ leftScroll, rightScroll }) do
+					if scroll.Visible and scroll.ScrollingEnabled and underAnyPoint(scroll) then
 						targetScroll = scroll
 						break
 					end
 				end
 			end
-			if targetScroll and targetScroll.ScrollingEnabled then
+			-- Fallback for inset/scale edge cases: if the pointer is on the page but a
+			-- child hitbox misses by a few pixels, route to the column under its X position.
+			if not targetScroll and underAnyPoint(page) then
+				if ctx._oneColumn or ctx._mobile then
+					targetScroll = leftScroll
+				else
+					local pageX = page.AbsolutePosition.X
+					local pageWidth = page.AbsoluteSize.X
+					local pointerX = mousePoints[1].X
+					local inset = Vector2.zero
+					pcall(function() inset = GuiService:GetGuiInset() end)
+					if pointerX < pageX or pointerX > pageX + pageWidth then pointerX = pointerX - inset.X end
+					targetScroll = pointerX < pageX + pageWidth * 0.5 and leftScroll or rightScroll
+				end
+			end
+			if targetScroll and targetScroll.Visible and targetScroll.ScrollingEnabled then
 				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
 				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
 				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
@@ -1969,10 +1948,8 @@ __onrusha_modules["Core/Window"] = function()
 			sectionOptions = type(sectionOptions) == "table" and sectionOptions or { Name = tostring(sectionOptions or "General") }
 			local side = string.lower(tostring(sectionOptions.Side or "Left")) == "right" and "right" or "left"
 			local sectionName = tostring(sectionOptions.Name or "General")
-			local subKey = sectionOptions.Sub or sectionOptions.SubTab or tab._activeSub
-			local sectionVisible = #((tab._subDefinitions) or {}) == 0 or subKey == nil or subKey == tab._activeSub
 			local parent = (ctx._oneColumn or ctx._mobile) and leftScroll or (side == "right" and rightScroll or leftScroll)
-			local frame = make("Frame", { Name = "Section_" .. sectionName:gsub("[^%w]", ""), BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = #tab._sections + 1, Visible = sectionVisible }, parent)
+			local frame = make("Frame", { Name = "Section_" .. sectionName:gsub("[^%w]", ""), BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = #tab._sections + 1 }, parent)
 			ctx.Theme:Bind(frame, { BackgroundColor3 = "Background" })
 			local frameStroke = make("UIStroke", { Thickness = 1, Transparency = 0.24 }, frame); ctx.Theme:Bind(frameStroke, { Color = "Border" })
 			corner(frame, 8)
@@ -1986,7 +1963,7 @@ __onrusha_modules["Core/Window"] = function()
 			local tiny = themedText(header, ctx.Theme, string.upper(side), 9, "Muted", true); tiny.AnchorPoint = Vector2.new(1, 0); tiny.Position = UDim2.new(1, 0, 0, 0); tiny.Size = UDim2.fromOffset(42, 18); tiny.TextXAlignment = Enum.TextXAlignment.Right
 			local content = make("Frame", { Name = "Controls", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, frame)
 			local layout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, content)
-			local section = { Name = sectionName, _name = sectionName, Side = side, SubKey = subKey, Frame = frame, Content = content, _frame = frame, _parent = content, _ctx = ctx, _tab = tab, _components = {}, _layoutOrder = #tab._sections + 1 }
+			local section = { Name = sectionName, _name = sectionName, Side = side, Frame = frame, Content = content, _frame = frame, _parent = content, _ctx = ctx, _tab = tab, _components = {}, _layoutOrder = #tab._sections + 1 }
 			section.SetName = function(self, nextName) self.Name = nextName; self._name = nextName; label.Text = nextName; return self end
 			section.SetVisible = function(self, visible) self.Frame.Visible = visible == true end
 			section.Destroy = function(self)
@@ -2039,6 +2016,7 @@ __onrusha_modules["Core/Window"] = function()
 
 	local function buildSettings(ctx, ui, theme, cleanup, options)
 		local settingsTab = createTab(ctx, { Name = "Settings", Icon = "S", Description = "Personalize the Onrusha experience" }, true)
+		local configLibraryTab = createTab(ctx, { Name = "Config Library", Icon = "C", Description = "Share and import community configurations" }, false)
 		local monochromeThemes = {
 			["Black & White"] = true, Minimal = true, Graphite = true, Terminal = true, Carbon = true, Ash = true,
 			Steel = true, ["Paper Mono"] = true, ["Terminal Mono"] = true, Ink = true, ["Graphite Mono"] = true,
@@ -2443,7 +2421,7 @@ __onrusha_modules["Core/Window"] = function()
 		ctx.Theme:Bind(hudAvatar, { BackgroundColor3 = "Hover" }); corner(hudAvatar, 100)
 		local hudAvatarOutline = make("UIStroke", { Thickness = 1.2, Transparency = 0.18 }, hudAvatar); ctx.Theme:Bind(hudAvatarOutline, { Color = "Accent" })
 		local hudDisplayName = make("TextLabel", { Name = "DisplayName", Position = UDim2.fromOffset(41, 4), Size = UDim2.new(1, -47, 0, 18), BackgroundTransparency = 1, Text = tostring(Players.LocalPlayer.DisplayName or Players.LocalPlayer.Name), Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 87 }, profilePill); ctx.Theme:Bind(hudDisplayName, { TextColor3 = "Text" })
-		local hudUsername = make("TextLabel", { Name = "Username", Position = UDim2.fromOffset(41, 22), Size = UDim2.new(1, -47, 0, 12), BackgroundTransparency = 1, Text = "@" .. tostring(Players.LocalPlayer.Name), Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 87 }, profilePill); ctx.Theme:Bind(hudUsername, { TextColor3 = "SecondaryText" })
+		local hudUsername = make("TextLabel", { Name = "Username", Position = UDim2.fromOffset(41, 22), Size = UDim2.new(1, -47, 0, 12), BackgroundTransparency = 1, Text = "@" .. tostring(Players.LocalPlayer.Name), Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 87 }, profilePill); ctx.Theme:Bind(hudUsername, { TextColor3 = "SecondaryText" })
 		task.spawn(function()
 			local player = Players.LocalPlayer
 			local ok, image = pcall(function() return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100) end)
@@ -3099,10 +3077,93 @@ __onrusha_modules["Core/Window"] = function()
 			local ok, err = ctx.Configs:Import(jsonComponent and jsonComponent:Get() or "", nameComponent and nameComponent:Get() or nil)
 			ui:Notify({ Title = ok and "Configuration imported" or "Import failed", Description = ok and "The configuration has been applied." or tostring(err), Type = ok and "Success" or "Error" })
 		end)
+        local function configRequest(endpoint, payload)
+            if type(ctx._configLibraryRequest) ~= "function" then return nil, "Config Library connection is not initialized." end
+            return ctx._configLibraryRequest(endpoint, payload)
+        end
+        local libraryIntro = configLibraryTab:SectionCreate({ Name = "Community Config Library", Side = "Left" })
+        libraryIntro:ParagraphCreate({ Id = "config-library.intro", Name = "Share your setup", Text = "Publish a configuration for moderation, browse community uploads and import a config only when you choose to." })
+        local publishSection = configLibraryTab:SectionCreate({ Name = "Publish configuration", Side = "Left" })
+        publishSection:InputCreate({ Id = "config-library.title", Name = "Config title", Default = "", Placeholder = "My setup", MaxLength = 48 })
+        publishSection:InputCreate({ Id = "config-library.description", Name = "Description", Default = "", Placeholder = "What does this config change?", MaxLength = 240, MultiLine = true })
+        publishSection:InputCreate({ Id = "config-library.game", Name = "Game", Default = "", Placeholder = "Game name", MaxLength = 80 })
+        publishSection:ButtonCreate({ Id = "config-library.publish", Name = "Publish current config", Description = "Uploads the current Onrusha settings for moderation. One submission per hour.", ButtonText = "Publish" }):OnClick(function()
+            local titleControl = ctx._components["config-library.title"]
+            local descriptionControl = ctx._components["config-library.description"]
+            local gameControl = ctx._components["config-library.game"]
+            local title = titleControl and tostring(titleControl:Get() or "") or ""
+            local description = descriptionControl and tostring(descriptionControl:Get() or "") or ""
+            local gameName = gameControl and tostring(gameControl:Get() or "") or ""
+            if #title < 2 then ui:Notify({ Title = "Config title required", Description = "Enter a title with at least 2 characters.", Type = "Error" }); return end
+            local json, exportError = ctx.Configs:Export()
+            if not json then ui:Notify({ Title = "Export failed", Description = tostring(exportError), Type = "Error" }); return end
+            local localPlayer = game:GetService("Players").LocalPlayer
+            local result, requestError = configRequest("/submit", { title = title, description = description, suggested_game = gameName, author = tostring(localPlayer and (localPlayer.DisplayName or localPlayer.Name) or "Onrusha User"), config_json = json })
+            if not result then ui:Notify({ Title = "Publish failed", Description = tostring(requestError or "Config Library is unavailable."), Type = "Error" }); return end
+            ui:Notify({ Title = "Sent for moderation", Description = "Your config was submitted and is waiting for review.", Type = "Success" })
+        end)
+
+        local browseSection = configLibraryTab:SectionCreate({ Name = "Browse community configs", Side = "Right" })
+        browseSection:InputCreate({ Id = "config-library.search", Name = "Search", Default = "", Placeholder = "Search configs", MaxLength = 80 })
+        browseSection:InputCreate({ Id = "config-library.filter-game", Name = "Game filter", Default = "", Placeholder = "All games", MaxLength = 80 })
+        browseSection:DropdownCreate({ Id = "config-library.sort", Name = "Sort by", Options = { "Popular", "Newest", "Most viewed", "Most downloaded" }, Default = "Popular" })
+        local libraryResults = make("TextLabel", { Name = "ConfigLibraryResults", Size = UDim2.new(1, 0, 0, 220), BackgroundTransparency = 0.08, BorderSizePixel = 0, Text = "Press Refresh to load approved community configs.", TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.GothamMedium, TextSize = 11, AutomaticSize = Enum.AutomaticSize.None }, browseSection.Content)
+        theme:Bind(libraryResults, { BackgroundColor3 = "Card", TextColor3 = "SecondaryText" })
+        corner(libraryResults, 8)
+        local libraryResultsPadding = make("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, libraryResults)
+        local cachedLibraryItems = {}
+        local function refreshConfigLibrary()
+            local searchControl = ctx._components["config-library.search"]
+            local gameControl = ctx._components["config-library.filter-game"]
+            local sortControl = ctx._components["config-library.sort"]
+            local sortValue = sortControl and tostring(sortControl:Get() or "Popular") or "Popular"
+            local sortMap = { ["Popular"] = "popular", ["Newest"] = "newest", ["Most viewed"] = "views", ["Most downloaded"] = "downloads" }
+            local result, requestError = configRequest("/list", { query = searchControl and tostring(searchControl:Get() or "") or "", game = gameControl and tostring(gameControl:Get() or "") or "", sort = sortMap[sortValue] or "popular", page = 1 })
+            if not result then
+                libraryResults.Text = "Could not load configs.\n" .. tostring(requestError or "Config Library is unavailable.")
+                ui:Notify({ Title = "Library unavailable", Description = tostring(requestError or "Request failed."), Type = "Error" })
+                return
+            end
+            cachedLibraryItems = type(result.items) == "table" and result.items or {}
+            if #cachedLibraryItems == 0 then libraryResults.Text = "No approved configs found. Try another search or game filter."; return end
+            local lines = { "APPROVED CONFIGS  /  " .. tostring(result.total or #cachedLibraryItems) .. " total", "" }
+            for index, item in ipairs(cachedLibraryItems) do
+                table.insert(lines, string.format("%02d  %s  [ID: %s]", index, tostring(item.title or "Untitled"), tostring(item.id)))
+                table.insert(lines, string.format("     %s  |  by %s", tostring(item.game or "Unassigned"), tostring(item.author or "Unknown")))
+                table.insert(lines, string.format("     %s likes  |  %s views  |  %s downloads", tostring(item.likes or 0), tostring(item.views or 0), tostring(item.downloads or 0)))
+                table.insert(lines, "")
+            end
+            libraryResults.Text = table.concat(lines, "\n")
+        end
+        browseSection:ButtonCreate({ Id = "config-library.refresh", Name = "Refresh catalog", ButtonText = "Refresh" }):OnClick(refreshConfigLibrary)
+
+        local importSection = configLibraryTab:SectionCreate({ Name = "Import / Like", Side = "Right" })
+        importSection:InputCreate({ Id = "config-library.config-id", Name = "Config ID", Default = "", Placeholder = "Enter config ID", MaxLength = 12 })
+        importSection:ButtonCreate({ Id = "config-library.download", Name = "Download and import", Description = "Downloads the selected approved config and applies it to this UI.", ButtonText = "Download & Import" }):OnClick(function()
+            local idControl = ctx._components["config-library.config-id"]
+            local configId = tonumber(idControl and idControl:Get())
+            if not configId or configId < 1 or configId % 1 ~= 0 then ui:Notify({ Title = "Invalid config ID", Description = "Enter a numeric ID from the catalog.", Type = "Error" }); return end
+            local result, requestError = configRequest("/download", { id = configId })
+            if not result or type(result.config) ~= "table" or type(result.config.config_json) ~= "string" then ui:Notify({ Title = "Download failed", Description = tostring(requestError or "The server returned an invalid config."), Type = "Error" }); return end
+            local imported, importError = ctx.Configs:Import(result.config.config_json, tostring(result.config.title or "Community config"))
+            if not imported then ui:Notify({ Title = "Import failed", Description = tostring(importError), Type = "Error" }); return end
+            ui:Notify({ Title = "Config imported", Description = "The community configuration has been applied.", Type = "Success" })
+        end)
+        importSection:ButtonCreate({ Id = "config-library.like", Name = "Like config", ButtonText = "Like / Unlike" }):OnClick(function()
+            local idControl = ctx._components["config-library.config-id"]
+            local configId = tonumber(idControl and idControl:Get())
+            if not configId or configId < 1 or configId % 1 ~= 0 then ui:Notify({ Title = "Invalid config ID", Description = "Enter a numeric ID from the catalog.", Type = "Error" }); return end
+            local result, requestError = configRequest("/like", { id = configId })
+            if not result then ui:Notify({ Title = "Like failed", Description = tostring(requestError or "Request failed."), Type = "Error" }); return end
+            ui:Notify({ Title = result.liked and "Config liked" or "Like removed", Description = tostring(result.likes or 0) .. " likes", Type = "Success" })
+            refreshConfigLibrary()
+        end)
+        if configLibraryTab._refreshScroll then configLibraryTab._refreshScroll() end
+
 		local about = settingsTab:SectionCreate({ Name = "About", Side = "Left" })
-		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.43" })
+		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.48" })
 		about:ParagraphCreate({ Id = "system.info", Name = "Designed for Roblox Studio", Text = "A modular, responsive UI framework for games you develop. Visual effects and client settings never replace server-side validation." })
-		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.43", Text = "Restored the previous stable main-column scrolling behavior. Existing Discord invite updates and other interface fixes are preserved." })
+		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.48", Text = "Added the community Config Library tab with authenticated browsing, publishing, likes and explicit download/import actions. Existing local config management remains available." })
 		if settingsTab._refreshScroll then settingsTab._refreshScroll() end
 		task.defer(function()
 			RunService.Heartbeat:Wait()
@@ -3306,13 +3367,9 @@ __onrusha_modules["Core/Window"] = function()
 		local collapse = make("TextButton", { Name = "HideMenu", Text = "", Font = Enum.Font.GothamBold, TextSize = 20, Size = UDim2.fromOffset(25, 29), Position = UDim2.new(1, -57, 0, 7), BorderSizePixel = 0, BackgroundTransparency = 1, AutoButtonColor = false }, topbar)
 		local collapseIcon = make("ImageLabel", { Name = "MinimizeIcon", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundTransparency = 1, Image = "rbxassetid://2406617031", ImageColor3 = ctx.Theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit }, collapse)
 		ctx.Theme:Bind(collapseIcon, { ImageColor3 = "SecondaryText" })
-		local close = make("TextButton", { Name = "Close", Text = "×", Font = Enum.Font.GothamBlack, TextSize = 25, TextColor3 = ctx.Theme:Get().Text, Size = UDim2.fromOffset(34, 32), Position = UDim2.new(1, 0, 0, 5), AnchorPoint = Vector2.new(1, 0), BorderSizePixel = 0, BackgroundTransparency = 0.12, AutoButtonColor = false, ZIndex = 8 }, topbar)
-		ctx.Theme:Bind(close, { BackgroundColor3 = "Hover", TextColor3 = "Text" })
-		corner(close, 9)
-		local closeStroke = make("UIStroke", { Thickness = 1, Transparency = 0.28 }, close)
-		ctx.Theme:Bind(closeStroke, { Color = "Border" })
-		close.MouseEnter:Connect(function() close.BackgroundTransparency = 0.02; close.TextColor3 = ctx.Theme:Get().Accent end)
-		close.MouseLeave:Connect(function() close.BackgroundTransparency = 0.12; close.TextColor3 = ctx.Theme:Get().Text end)
+		local close = make("TextButton", { Name = "Close", Text = "", Font = Enum.Font.GothamBold, TextSize = 22, Size = UDim2.fromOffset(25, 29), Position = UDim2.new(1, -2, 0, 7), AnchorPoint = Vector2.new(1, 0), BorderSizePixel = 0, BackgroundTransparency = 1, AutoButtonColor = false }, topbar)
+		local closeIcon = make("ImageLabel", { Name = "CloseIcon", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 13), BackgroundTransparency = 1, Image = "rbxassetid://5054663650", ImageColor3 = ctx.Theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit }, close)
+		ctx.Theme:Bind(closeIcon, { ImageColor3 = "SecondaryText" })
 		local closeConfirm = (function()
 			local overlay = make("Frame", { Name = "CloseConfirmOverlay", Size = UDim2.fromScale(1, 1), Position = UDim2.fromScale(0, 0), BackgroundTransparency = 0.2, BorderSizePixel = 0, Visible = false, Active = true, ZIndex = 70 }, window)
 			ctx.Theme:Bind(overlay, { BackgroundColor3 = "Background" })
@@ -3586,7 +3643,7 @@ __onrusha_modules["Core/Window"] = function()
 
 		local ui = {}
 		ctx.UI = ui
-		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.46"
+		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.48"
 		ui._settings = ctx._settings; ui._components = ctx._components; ui._tabs = ctx._tabs
 		local interfaceStyleRules = {
 			Classic = { Window = 5, Card = 5, Control = 4 }, Rounded = { Window = 18, Card = 12, Control = 8 },
@@ -4469,7 +4526,7 @@ __onrusha_modules["Core/Window"] = function()
 			description.TextTruncate = Enum.TextTruncate.AtEnd
 			description.TextYAlignment = Enum.TextYAlignment.Top
 			description.ZIndex = 83
-			local dismissButton = make("TextButton", { Name = "Dismiss", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -9, 0, 8), Size = UDim2.fromOffset(19, 19), BackgroundTransparency = 0.12, BorderSizePixel = 0, AutoButtonColor = false, Text = "×", Font = Enum.Font.GothamBold, TextSize = 15, ZIndex = 84 }, toast)
+			local dismissButton = make("TextButton", { Name = "Dismiss", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -9, 0, 8), Size = UDim2.fromOffset(19, 19), BackgroundTransparency = 0.12, BorderSizePixel = 0, AutoButtonColor = false, Text = "×", Font = Enum.Font.GothamMedium, TextSize = 15, ZIndex = 84 }, toast)
 			theme:Bind(dismissButton, { BackgroundColor3 = "Hover", TextColor3 = "SecondaryText" }); corner(dismissButton, 6)
 			local dismissStroke = make("UIStroke", { Thickness = 1, Transparency = 0.7 }, dismissButton); theme:Bind(dismissStroke, { Color = "Border" })
 			local progressTrack = make("Frame", { Name = "LifetimeTrack", Position = UDim2.new(0, 12, 1, -4), Size = UDim2.new(1, -24, 0, 2), BackgroundTransparency = 0.48, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 82 }, toast)
@@ -4547,7 +4604,7 @@ __onrusha_modules["Core/Window"] = function()
 		local commandSearchShell = make("Frame", { Name = "CommandSearchShell", Position = UDim2.fromOffset(16, 59), Size = UDim2.new(1, -32, 0, 40), BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 123 }, commandPanel); ctx.Theme:Bind(commandSearchShell, { BackgroundColor3 = "Background" }); corner(commandSearchShell, 9)
 		local commandSearchStroke = make("UIStroke", { Thickness = 1, Transparency = 0.28 }, commandSearchShell); ctx.Theme:Bind(commandSearchStroke, { Color = "Border" })
 		local commandSearchGlyph = themedText(commandSearchShell, ctx.Theme, ">", 16, "Accent", true); commandSearchGlyph.Position = UDim2.fromOffset(12, 0); commandSearchGlyph.Size = UDim2.fromOffset(15, 40); commandSearchGlyph.ZIndex = 124
-		local commandInput = make("TextBox", { Name = "CommandSearch", Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -46, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ClearTextOnFocus = false, Text = "", PlaceholderText = "Search tabs, controls, themes, actions...", Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 124 }, commandSearchShell); ctx.Theme:Bind(commandInput, { TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" })
+		local commandInput = make("TextBox", { Name = "CommandSearch", Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -46, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ClearTextOnFocus = false, Text = "", PlaceholderText = "Search tabs, controls, themes, actions...", Font = Enum.Font.GothamMedium, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 124 }, commandSearchShell); ctx.Theme:Bind(commandInput, { TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" })
 		local commandResults = make("ScrollingFrame", { Name = "CommandResults", Position = UDim2.fromOffset(13, 108), Size = UDim2.new(1, -26, 1, -151), BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 3, ScrollBarImageTransparency = 0.42, ScrollingDirection = Enum.ScrollingDirection.Y, ZIndex = 123 }, commandPanel); ctx.Theme:Bind(commandResults, { ScrollBarImageColor3 = "Muted" })
 		make("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 3) }, commandResults)
 		make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, commandResults)
@@ -4687,7 +4744,7 @@ __onrusha_modules["Core/Window"] = function()
 				table.insert(commandRows, { Button = rowButton, Stroke = rowStroke, Title = title, Glyph = glyph, Entry = entry })
 			end
 			if #commandItems == 0 then
-				local empty = make("TextLabel", { Name = "NoCommandsFound", Size = UDim2.new(1, -6, 0, 54), BackgroundTransparency = 1, Text = "No matching commands. Try a tab or control name.", Font = Enum.Font.GothamBold, TextSize = 12, TextWrapped = true, TextColor3 = theme:Get().SecondaryText, LayoutOrder = 1, ZIndex = 124 }, commandResults)
+				local empty = make("TextLabel", { Name = "NoCommandsFound", Size = UDim2.new(1, -6, 0, 54), BackgroundTransparency = 1, Text = "No matching commands. Try a tab or control name.", Font = Enum.Font.GothamMedium, TextSize = 12, TextWrapped = true, TextColor3 = theme:Get().SecondaryText, LayoutOrder = 1, ZIndex = 124 }, commandResults)
 				table.insert(commandRows, { Button = empty, Title = empty, Glyph = empty })
 			end
 			commandCount.Text = string.format("%02d RESULTS", #commandItems)
@@ -4751,7 +4808,7 @@ __onrusha_modules["Core/Window"] = function()
 		local monitorLogoText = themedText(monitorLogo, ctx.Theme, "—", 13, "Accent", true); monitorLogoText.Size = UDim2.fromScale(1, 1); monitorLogoText.TextXAlignment = Enum.TextXAlignment.Center; monitorLogoText.ZIndex = 103
 		local monitorHeading = themedText(monitorPanel, ctx.Theme, "Performance", 15, "Text", true); monitorHeading.Position = UDim2.fromOffset(16, 12); monitorHeading.Size = UDim2.new(1, -54, 0, 21); monitorHeading.ZIndex = 102
 		local monitorSubheading = themedText(monitorPanel, ctx.Theme, "Local session diagnostics", 10, "SecondaryText", false); monitorSubheading.Position = UDim2.fromOffset(16, 32); monitorSubheading.Size = UDim2.new(1, -54, 0, 14); monitorSubheading.ZIndex = 102
-		local monitorLive = make("TextLabel", { Name = "LiveBadge", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -48, 0, 17), Size = UDim2.fromOffset(43, 19), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "LOCAL", Font = Enum.Font.GothamBold, TextSize = 9, ZIndex = 102 }, monitorPanel); ctx.Theme:Bind(monitorLive, { TextColor3 = "Muted" }); monitorLive.Visible = false
+		local monitorLive = make("TextLabel", { Name = "LiveBadge", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -48, 0, 17), Size = UDim2.fromOffset(43, 19), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "LOCAL", Font = Enum.Font.GothamMedium, TextSize = 9, ZIndex = 102 }, monitorPanel); ctx.Theme:Bind(monitorLive, { TextColor3 = "Muted" }); monitorLive.Visible = false
 		local monitorClose = make("TextButton", { Name = "CloseLiveMonitor", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 13), Size = UDim2.fromOffset(25, 25), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "x", Font = Enum.Font.GothamBold, TextSize = 14, ZIndex = 103 }, monitorPanel); ctx.Theme:Bind(monitorClose, { BackgroundColor3 = "Hover", TextColor3 = "SecondaryText" }); corner(monitorClose, 7)
 		local monitorDivider = make("Frame", { Position = UDim2.fromOffset(14, 55), Size = UDim2.new(1, -28, 0, 1), BorderSizePixel = 0, ZIndex = 101 }, monitorPanel); ctx.Theme:Bind(monitorDivider, { BackgroundColor3 = "Border" })
 		local monitorEyebrow = themedText(monitorPanel, ctx.Theme, "PERFORMANCE SNAPSHOT", 9, "Muted", true); monitorEyebrow.Position = UDim2.fromOffset(16, 64); monitorEyebrow.Size = UDim2.new(1, -32, 0, 13); monitorEyebrow.ZIndex = 102
@@ -5924,12 +5981,9 @@ __onrusha_modules["Core/Window"] = function()
 				end
 			end
 			for _, tab in ipairs(ctx._tabs) do
-				local subOffset = tab._subBar and tab._subBar.Visible and 39 or 0
 				tab._rightScroll.Visible = not oneColumn
-				tab._leftScroll.Position = UDim2.fromOffset(0, subOffset)
-				tab._rightScroll.Position = UDim2.new(0.5, 5, 0, subOffset)
-				tab._leftScroll.Size = oneColumn and UDim2.new(1, 0, 1, -subOffset) or UDim2.new(0.5, -5, 1, -subOffset)
-				tab._rightScroll.Size = UDim2.new(0.5, -5, 1, -subOffset)
+				tab._leftScroll.Size = oneColumn and UDim2.new(1, 0, 1, 0) or UDim2.new(0.5, -5, 1, 0)
+				tab._rightScroll.Position = UDim2.new(0.5, 5, 0, 0)
 				for _, section in ipairs(tab._sections) do
 					local desiredParent = oneColumn and tab._leftScroll or (section.Side == "right" and tab._rightScroll or tab._leftScroll)
 					if section.Frame.Parent ~= desiredParent then section.Frame.Parent = desiredParent end
@@ -6026,7 +6080,36 @@ __onrusha_modules["Core/Window"] = function()
 		})
 		updateMobileOpenButton()
 
-		buildSettings(ctx, ui, theme, cleanup, options)
+        ctx._configLibraryRequest = function(endpoint, payload)
+            if not ctx._keyUnlocked then return nil, "Unlock Onrusha with an active license first." end
+            local credentials = ctx._getConfigLibraryCredentials and ctx._getConfigLibraryCredentials()
+            if type(credentials) ~= "table" then return nil, "License context is unavailable." end
+            local requester = credentials.Requester
+            if type(requester) ~= "function" then return nil, "Executor HTTP request API is unavailable." end
+            local licenseKey = credentials.Key
+            if type(licenseKey) ~= "string" or licenseKey == "" then return nil, "No activated license key was found." end
+            local requestPayload = type(payload) == "table" and table.clone(payload) or {}
+            requestPayload.key = licenseKey
+            requestPayload.hwid = credentials.HWID
+            local encodedOK, body = pcall(function() return credentials.HttpService:JSONEncode(requestPayload) end)
+            if not encodedOK then return nil, "Could not encode the request." end
+            local baseUrl = tostring(options.ConfigLibraryUrl or credentials.ValidateUrl):gsub("/validate/?$", "")
+            local requestOK, response = pcall(requester, { Url = baseUrl .. "/api/config-library" .. endpoint, Method = "POST", Headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" }, Body = body })
+            if not requestOK or type(response) ~= "table" then return nil, "Could not connect to Onrusha servers." end
+            local responseBody = response.Body or response.body
+            if type(responseBody) ~= "string" then return nil, "The server returned an empty response." end
+            local decodeOK, decoded = pcall(function() return credentials.HttpService:JSONDecode(responseBody) end)
+            if not decodeOK or type(decoded) ~= "table" then return nil, "The server returned invalid JSON." end
+            local statusCode = tonumber(response.StatusCode or response.Status or response.status_code or 200) or 200
+            if statusCode < 200 or statusCode >= 300 or decoded.ok == false then
+                local retry = tonumber(decoded.retry_after)
+                local message = tostring(decoded.error or decoded.reason or ("HTTP " .. tostring(statusCode)))
+                if retry then message = message .. " Try again in " .. tostring(math.ceil(retry / 60)) .. " minute(s)." end
+                return nil, message
+            end
+            return decoded
+        end
+        buildSettings(ctx, ui, theme, cleanup, options)
 		ui:SetInterfaceStyle(ctx._settings.InterfaceStyle)
 		ui:SetSeason(ctx._settings.SeasonalUI)
 		if ctx.ApplyStreamerMode then ctx.ApplyStreamerMode(ctx._settings.StreamerMode == true) end
@@ -6079,14 +6162,14 @@ __onrusha_modules["Core/Window"] = function()
             make("TextLabel", {
                 Name = "LoadingSubtitle", Position = UDim2.fromOffset(textX, 48),
                 Size = UDim2.new(0, textWidth, 0, 17), BackgroundTransparency = 1,
-                Text = "UI FRAMEWORK  •  v" .. tostring(ui.Version), Font = Enum.Font.GothamBold,
+                Text = "UI FRAMEWORK  •  v" .. tostring(ui.Version), Font = Enum.Font.GothamMedium,
                 TextSize = 9, TextColor3 = Color3.fromRGB(151, 160, 174),
                 TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 253
             }, panel)
             local status = make("TextLabel", {
                 Name = "LoadingStatus", Position = UDim2.fromOffset(20, 91),
                 Size = UDim2.new(1, -40, 0, 17), BackgroundTransparency = 1,
-                Text = "Preparing your workspace...", Font = Enum.Font.GothamBold,
+                Text = "Preparing your workspace...", Font = Enum.Font.GothamMedium,
                 TextSize = 10, TextColor3 = Color3.fromRGB(190, 197, 207),
                 TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 253
             }, panel)
@@ -6182,7 +6265,7 @@ __onrusha_modules["Components/Controls"] = function()
 
 	local function textLabel(parent, ctx, text, size, token, bold)
 		local label = make("TextLabel", {
-			BackgroundTransparency = 1, Text = text or "", Font = bold and Enum.Font.GothamBold or Enum.Font.GothamBold,
+			BackgroundTransparency = 1, Text = text or "", Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium,
 			TextSize = (size or 13) + ((size or 13) >= 11 and 2 or 0), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
 			TextTruncate = Enum.TextTruncate.AtEnd, AutomaticSize = Enum.AutomaticSize.None,
 		}, parent)
@@ -7108,7 +7191,7 @@ __onrusha_modules["Components/Controls"] = function()
 		end
 
 		if not isVisualOnly then
-			local settingsButton = make("TextButton", { Name = "SettingsButton", BackgroundTransparency = 1, Text = "v", Font = Enum.Font.GothamBold, TextSize = 16, Size = UDim2.fromOffset(20, 24), Position = UDim2.new(1, -22, 0, 0), Visible = false, AutoButtonColor = false }, top)
+			local settingsButton = make("TextButton", { Name = "SettingsButton", BackgroundTransparency = 1, Text = "v", Font = Enum.Font.GothamMedium, TextSize = 16, Size = UDim2.fromOffset(20, 24), Position = UDim2.new(1, -22, 0, 0), Visible = false, AutoButtonColor = false }, top)
 			ctx.Theme:Bind(settingsButton, { TextColor3 = "SecondaryText" })
 			component._settingsButton = settingsButton
 			component.Title = title
@@ -7573,7 +7656,7 @@ __onrusha_modules["Components/Controls"] = function()
 				for _, child in ipairs(top:GetChildren()) do if child:IsA("TextLabel") and child ~= title then child.Size = UDim2.new(1, -4, 0, descriptionHeight); child.Position = UDim2.fromOffset(0, titleNeedsWrap and 40 or 22) end end
 				title.Size = UDim2.new(1, -4, 0, 17)
 			end
-			local box = make("TextBox", { Name = "Input", Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, Text = tostring(options.Default or ""), PlaceholderText = tostring(options.Placeholder or "Enter value..."), Font = Enum.Font.GothamBold, TextSize = 14, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, MultiLine = options.MultiLine == true, TextWrapped = options.MultiLine == true, TextYAlignment = options.MultiLine and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center }, right)
+			local box = make("TextBox", { Name = "Input", Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, Text = tostring(options.Default or ""), PlaceholderText = tostring(options.Placeholder or "Enter value..."), Font = Enum.Font.GothamMedium, TextSize = 14, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, MultiLine = options.MultiLine == true, TextWrapped = options.MultiLine == true, TextYAlignment = options.MultiLine and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center }, right)
 			ctx.Theme:Bind(box, { BackgroundColor3 = "Hover", TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" }); corner(box, 6); stroke(box, ctx)
 			make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 6) }, box)
 			component._render = function(value) box.Text = tostring(value == nil and "" or value) end
@@ -7803,7 +7886,7 @@ __onrusha_modules["Components/Controls"] = function()
 			local listLayout = make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, list)
 			local buttons = {}
 			for index, option in ipairs(options.Options or {}) do
-				local optionButton = make("TextButton", { Text = tostring(option), Font = Enum.Font.GothamBold, TextSize = 14, Size = UDim2.new(1 / math.max(1, #options.Options), -4, 0, 26), BorderSizePixel = 0, LayoutOrder = index, AutoButtonColor = false }, list)
+				local optionButton = make("TextButton", { Text = tostring(option), Font = Enum.Font.GothamMedium, TextSize = 14, Size = UDim2.new(1 / math.max(1, #options.Options), -4, 0, 26), BorderSizePixel = 0, LayoutOrder = index, AutoButtonColor = false }, list)
 				ctx.Theme:Bind(optionButton, { BackgroundColor3 = function(theme) return component:Get() == option and theme.Accent or theme.Hover end, TextColor3 = "Text" }); corner(optionButton, 5)
 				optionButton.Activated:Connect(function() component:Set(option) end)
 				table.insert(buttons, optionButton)
@@ -7816,7 +7899,7 @@ __onrusha_modules["Components/Controls"] = function()
 			local list = make("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, listY), Size = UDim2.new(1, 0, 0, math.min(4, #(options.Options or {})) * 27) }, top)
 			local listLayout = make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, list)
 			for index, option in ipairs(options.Options or {}) do
-				local optionButton = make("TextButton", { Text = tostring(option), Font = Enum.Font.GothamBold, TextSize = 13, Size = UDim2.new(1 / math.max(1, #options.Options), -4, 0, 26), BorderSizePixel = 0, LayoutOrder = index, AutoButtonColor = false }, list)
+				local optionButton = make("TextButton", { Text = tostring(option), Font = Enum.Font.GothamMedium, TextSize = 13, Size = UDim2.new(1 / math.max(1, #options.Options), -4, 0, 26), BorderSizePixel = 0, LayoutOrder = index, AutoButtonColor = false }, list)
 				ctx.Theme:Bind(optionButton, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(optionButton, 5)
 				optionButton.Activated:Connect(function()
 					local value = table.clone(component:Get() or {})
@@ -7894,7 +7977,7 @@ __onrusha_modules["Components/Controls"] = function()
 			component:Set({ Min = options.DefaultMin or minValue, Max = options.DefaultMax or maxValue }, true)
 		elseif kind == "Search" then
 			right.Size = UDim2.fromOffset(124, 28)
-			local box = make("TextBox", { Size = UDim2.fromScale(1, 1), Text = "", PlaceholderText = "Search...", ClearTextOnFocus = false, Font = Enum.Font.GothamBold, TextSize = 14, BorderSizePixel = 0, TextXAlignment = Enum.TextXAlignment.Left }, right)
+			local box = make("TextBox", { Size = UDim2.fromScale(1, 1), Text = "", PlaceholderText = "Search...", ClearTextOnFocus = false, Font = Enum.Font.GothamMedium, TextSize = 14, BorderSizePixel = 0, TextXAlignment = Enum.TextXAlignment.Left }, right)
 			ctx.Theme:Bind(box, { BackgroundColor3 = "Hover", TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" }); corner(box, 6)
 			make("UIPadding", { PaddingLeft = UDim.new(0, 8) }, box)
 			component._render = function(value) box.Text = tostring(value or "") end
@@ -7969,7 +8052,7 @@ __onrusha_modules["Components/Controls"] = function()
 				local outline = make("UIStroke", { Thickness = 1, Transparency = 0.18 }, frame); ctx.Theme:Bind(outline, { Color = "Accent" })
 				local topLine = make("Frame", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -20, 0, 2), BorderSizePixel = 0, ZIndex = 181 }, frame); ctx.Theme:Bind(topLine, { BackgroundColor3 = "Accent" }); corner(topLine, 2)
 				local titleLabel = make("TextLabel", { Position = UDim2.fromOffset(12, 10), Size = UDim2.new(1, -24, 0, 24), BackgroundTransparency = 1, Text = "FEATURE", Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 181 }, frame); ctx.Theme:Bind(titleLabel, { TextColor3 = function(palette) return readableTextColor(tooltipSurface(palette), palette) end })
-				local detailLabel = make("TextLabel", { Position = UDim2.fromOffset(12, 39), Size = UDim2.new(1, -24, 0, 22), BackgroundTransparency = 1, Text = "CLICK TO ASSIGN", Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 181 }, frame); ctx.Theme:Bind(detailLabel, { TextColor3 = function(palette) return readableTextColor(tooltipSurface(palette), palette) end })
+				local detailLabel = make("TextLabel", { Position = UDim2.fromOffset(12, 39), Size = UDim2.new(1, -24, 0, 22), BackgroundTransparency = 1, Text = "CLICK TO ASSIGN", Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 181 }, frame); ctx.Theme:Bind(detailLabel, { TextColor3 = function(palette) return readableTextColor(tooltipSurface(palette), palette) end })
 				local scale = make("UIScale", { Scale = 0.94 }, frame)
 				controller = { Frame = frame, Title = titleLabel, Detail = detailLabel, Scale = scale, Owner = nil, Token = 0, PopupLeave = nil }
 				ctx._hotkeyTooltipController = controller
@@ -8172,7 +8255,7 @@ __onrusha_modules["init"] = function()
 
 	local Onrusha = {
 		Name = "Onrusha",
-		Version = "2.5.46",
+		Version = "2.5.48",
         Config = OnrushaConfig,
 	}
 
