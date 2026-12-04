@@ -1716,6 +1716,61 @@ __onrusha_modules["Core/Window"] = function()
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
 		tab._leftScroll, tab._rightScroll = leftScroll, rightScroll
 		tab._leftLayout, tab._rightLayout = leftLayout, rightLayout
+		tab._subDefinitions, tab._subButtons, tab._activeSub = {}, {}, nil
+		tab._subBar = make("ScrollingFrame", { Name = "SubTabBar", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 34), Visible = false, ZIndex = 5, CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X, ScrollingEnabled = true, ScrollBarThickness = 0, Active = true, ClipsDescendants = true }, page)
+		make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Center }, tab._subBar)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2) }, tab._subBar)
+		local function selectSubTab(key)
+			if not tab._subButtons[key] then return false end
+			tab._activeSub = key
+			for subKey, button in pairs(tab._subButtons) do
+				local active = subKey == key
+				button.BackgroundTransparency = active and 0.08 or 1
+				button.TextColor3 = active and ctx.Theme:Get().Accent or ctx.Theme:Get().SecondaryText
+				local outline = button:FindFirstChildOfClass("UIStroke")
+				if outline then outline.Transparency = active and 0.45 or 1 end
+			end
+			for _, section in ipairs(tab._sections) do
+				if section.Frame and section.Frame.Parent then section.Frame.Visible = section.SubKey == nil or section.SubKey == key end
+			end
+			if tab._refreshScroll then tab._refreshScroll() end
+			return true
+		end
+		tab.SelectSub = function(self, key) return selectSubTab(tostring(key)) end
+		tab.SubTabs = function(self, definitions)
+			for _, button in pairs(tab._subButtons) do if button and button.Parent then button:Destroy() end end
+			table.clear(tab._subButtons)
+			tab._subDefinitions = {}
+			for index, definition in ipairs(definitions or {}) do
+				if type(definition) == "string" then definition = {Key = definition, Name = definition} end
+				if type(definition) == "table" then
+					local key = tostring(definition.Key or definition.key or definition.Name or definition.name or "")
+					local label = tostring(definition.Name or definition.name or definition.Label or definition.label or key)
+					if key ~= "" then
+						table.insert(tab._subDefinitions, {Key = key, Name = label})
+						local button = make("TextButton", {Name = "SubTab_" .. key:gsub("[^%w]", ""), BackgroundColor3 = ctx.Theme:Get().Hover, BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, Text = label, Font = Enum.Font.GothamSemibold, TextSize = 11, TextColor3 = ctx.Theme:Get().SecondaryText, Size = UDim2.fromOffset(math.clamp(#label * 7 + 24, 66, 138), 27), LayoutOrder = index, ZIndex = 6}, tab._subBar)
+						corner(button, 7)
+						local outline = make("UIStroke", {Thickness = 1, Transparency = 1}, button)
+						ctx.Theme:Bind(outline, {Color = "Border"})
+						tab._subButtons[key] = button
+						ctx._cleanup:Add(button.Activated:Connect(function() selectSubTab(key) end))
+					end
+				end
+			end
+			if #tab._subDefinitions == 0 then
+				tab._subBar.Visible = false
+				leftScroll.Position, rightScroll.Position = UDim2.fromOffset(0, 0), UDim2.new(0.5, 5, 0, 0)
+				leftScroll.Size, rightScroll.Size = UDim2.new(0.5, -5, 1, 0), UDim2.new(0.5, -5, 1, 0)
+				return tab
+			end
+			tab._subBar.Visible = true
+			leftScroll.Position, rightScroll.Position = UDim2.fromOffset(0, 39), UDim2.new(0.5, 5, 0, 39)
+			leftScroll.Size, rightScroll.Size = UDim2.new(0.5, -5, 1, -39), UDim2.new(0.5, -5, 1, -39)
+			if ctx._oneColumn or ctx._mobile then leftScroll.Size = UDim2.new(1, 0, 1, -39); rightScroll.Visible = false end
+			selectSubTab(tab._subDefinitions[1].Key)
+			if tab._refreshScroll then tab._refreshScroll() end
+			return tab
+		end
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
@@ -1914,8 +1969,10 @@ __onrusha_modules["Core/Window"] = function()
 			sectionOptions = type(sectionOptions) == "table" and sectionOptions or { Name = tostring(sectionOptions or "General") }
 			local side = string.lower(tostring(sectionOptions.Side or "Left")) == "right" and "right" or "left"
 			local sectionName = tostring(sectionOptions.Name or "General")
+			local subKey = sectionOptions.Sub or sectionOptions.SubTab or tab._activeSub
+			local sectionVisible = #((tab._subDefinitions) or {}) == 0 or subKey == nil or subKey == tab._activeSub
 			local parent = (ctx._oneColumn or ctx._mobile) and leftScroll or (side == "right" and rightScroll or leftScroll)
-			local frame = make("Frame", { Name = "Section_" .. sectionName:gsub("[^%w]", ""), BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = #tab._sections + 1 }, parent)
+			local frame = make("Frame", { Name = "Section_" .. sectionName:gsub("[^%w]", ""), BackgroundTransparency = 0, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = #tab._sections + 1, Visible = sectionVisible }, parent)
 			ctx.Theme:Bind(frame, { BackgroundColor3 = "Background" })
 			local frameStroke = make("UIStroke", { Thickness = 1, Transparency = 0.24 }, frame); ctx.Theme:Bind(frameStroke, { Color = "Border" })
 			corner(frame, 8)
@@ -1929,7 +1986,7 @@ __onrusha_modules["Core/Window"] = function()
 			local tiny = themedText(header, ctx.Theme, string.upper(side), 9, "Muted", true); tiny.AnchorPoint = Vector2.new(1, 0); tiny.Position = UDim2.new(1, 0, 0, 0); tiny.Size = UDim2.fromOffset(42, 18); tiny.TextXAlignment = Enum.TextXAlignment.Right
 			local content = make("Frame", { Name = "Controls", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, LayoutOrder = 1 }, frame)
 			local layout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, content)
-			local section = { Name = sectionName, _name = sectionName, Side = side, Frame = frame, Content = content, _frame = frame, _parent = content, _ctx = ctx, _tab = tab, _components = {}, _layoutOrder = #tab._sections + 1 }
+			local section = { Name = sectionName, _name = sectionName, Side = side, SubKey = subKey, Frame = frame, Content = content, _frame = frame, _parent = content, _ctx = ctx, _tab = tab, _components = {}, _layoutOrder = #tab._sections + 1 }
 			section.SetName = function(self, nextName) self.Name = nextName; self._name = nextName; label.Text = nextName; return self end
 			section.SetVisible = function(self, visible) self.Frame.Visible = visible == true end
 			section.Destroy = function(self)
@@ -3525,7 +3582,7 @@ __onrusha_modules["Core/Window"] = function()
 
 		local ui = {}
 		ctx.UI = ui
-		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.44"
+		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.45"
 		ui._settings = ctx._settings; ui._components = ctx._components; ui._tabs = ctx._tabs
 		local interfaceStyleRules = {
 			Classic = { Window = 5, Card = 5, Control = 4 }, Rounded = { Window = 18, Card = 12, Control = 8 },
@@ -5863,9 +5920,12 @@ __onrusha_modules["Core/Window"] = function()
 				end
 			end
 			for _, tab in ipairs(ctx._tabs) do
+				local subOffset = tab._subBar and tab._subBar.Visible and 39 or 0
 				tab._rightScroll.Visible = not oneColumn
-				tab._leftScroll.Size = oneColumn and UDim2.new(1, 0, 1, 0) or UDim2.new(0.5, -5, 1, 0)
-				tab._rightScroll.Position = UDim2.new(0.5, 5, 0, 0)
+				tab._leftScroll.Position = UDim2.fromOffset(0, subOffset)
+				tab._rightScroll.Position = UDim2.new(0.5, 5, 0, subOffset)
+				tab._leftScroll.Size = oneColumn and UDim2.new(1, 0, 1, -subOffset) or UDim2.new(0.5, -5, 1, -subOffset)
+				tab._rightScroll.Size = UDim2.new(0.5, -5, 1, -subOffset)
 				for _, section in ipairs(tab._sections) do
 					local desiredParent = oneColumn and tab._leftScroll or (section.Side == "right" and tab._rightScroll or tab._leftScroll)
 					if section.Frame.Parent ~= desiredParent then section.Frame.Parent = desiredParent end
@@ -8108,7 +8168,7 @@ __onrusha_modules["init"] = function()
 
 	local Onrusha = {
 		Name = "Onrusha",
-		Version = "2.5.44",
+		Version = "2.5.45",
         Config = OnrushaConfig,
 	}
 
