@@ -1736,7 +1736,9 @@ __onrusha_modules["Core/Window"] = function()
 			local found
 			for _, descendant in ipairs(page:GetDescendants()) do
 				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
-					if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
+					local canvasHeight = math.max(descendant.AbsoluteCanvasSize.Y, descendant.CanvasSize.Y.Offset)
+					local maxScroll = math.max(0, canvasHeight - descendant.AbsoluteSize.Y)
+					if maxScroll > 2 and (not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y) then found = descendant end
 				end
 			end
 			return found
@@ -3523,7 +3525,7 @@ __onrusha_modules["Core/Window"] = function()
 
 		local ui = {}
 		ctx.UI = ui
-		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.43"
+		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.44"
 		ui._settings = ctx._settings; ui._components = ctx._components; ui._tabs = ctx._tabs
 		local interfaceStyleRules = {
 			Classic = { Window = 5, Card = 5, Control = 4 }, Rounded = { Window = 18, Card = 12, Control = 8 },
@@ -8106,7 +8108,7 @@ __onrusha_modules["init"] = function()
 
 	local Onrusha = {
 		Name = "Onrusha",
-		Version = "2.5.43",
+		Version = "2.5.44",
         Config = OnrushaConfig,
 	}
 
