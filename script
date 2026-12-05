@@ -1,3 +1,69 @@
+-- Compatibility scheduler for executors with incomplete task libraries.
+-- Keep it local: do not mutate global executor functions.
+local function onrushaScheduler()
+    local nativeTask = type(task) == "table" and task or {}
+    local legacySpawn = type(spawn) == "function" and spawn or nil
+    local legacyDelay = type(delay) == "function" and delay or nil
+    local legacyWait = type(wait) == "function" and wait or nil
+    local heartbeat = game:GetService("RunService").Heartbeat
+
+    local function waitFallback(seconds)
+        seconds = math.max(0, tonumber(seconds) or 0)
+        if legacyWait then return legacyWait(seconds) end
+        local elapsed = 0
+        repeat
+            elapsed = elapsed + heartbeat:Wait()
+        until elapsed >= seconds
+        return elapsed
+    end
+
+    local scheduler = {}
+    scheduler.wait = type(nativeTask.wait) == "function" and nativeTask.wait or waitFallback
+
+    local function runSafely(callback, args)
+        local ok, err = xpcall(function()
+            callback(table.unpack(args, 1, args.n))
+        end, function(message)
+            if debug and type(debug.traceback) == "function" then
+                return debug.traceback(tostring(message), 2)
+            end
+            return tostring(message)
+        end)
+        if not ok then warn("[Onrusha][Scheduler] " .. tostring(err)) end
+    end
+
+    scheduler.spawn = type(nativeTask.spawn) == "function" and nativeTask.spawn or function(callback, ...)
+        local args = table.pack(...)
+        if legacySpawn then
+            return legacySpawn(function() runSafely(callback, args) end)
+        end
+        local thread = coroutine.create(function() runSafely(callback, args) end)
+        local ok, err = coroutine.resume(thread)
+        if not ok then warn("[Onrusha][Scheduler] " .. tostring(err)) end
+        return thread
+    end
+
+    scheduler.delay = type(nativeTask.delay) == "function" and nativeTask.delay or function(seconds, callback, ...)
+        local args = table.pack(...)
+        if legacyDelay then
+            return legacyDelay(math.max(0, tonumber(seconds) or 0), function()
+                runSafely(callback, args)
+            end)
+        end
+        return scheduler.spawn(function()
+            scheduler.wait(seconds)
+            runSafely(callback, args)
+        end)
+    end
+
+    scheduler.defer = type(nativeTask.defer) == "function" and nativeTask.defer or function(callback, ...)
+        -- Zero-delay schedule, rather than running the callback inline.
+        return scheduler.delay(0, callback, ...)
+    end
+    return scheduler
+end
+local task = onrushaScheduler()
+
 -- Resolve optional executor capabilities without calling missing APIs.
 local function executorEnvironments()
     local environments = { _G }
@@ -1269,17 +1335,14 @@ __onrusha_modules["Core/KeyGate"] = function()
 		local keyFooter = themedText(keyPanel, theme, "ONRUSHA  /  CLIENT INTERFACE  /  v" .. ui.Version, 11, "Muted", true); keyFooter.TextXAlignment = Enum.TextXAlignment.Center; keyFooter.Position = UDim2.new(0, 28, 0, 447); keyFooter.Size = UDim2.new(1, -56, 0, 16); keyFooter.ZIndex = 93
 
 		local function tryClipboard(value)
-			local ok = pcall(function()
-				local env = (type(getfenv) == "function") and getfenv(0) or _G
-				local clipboard = env and (env.setclipboard or env.toclipboard)
-				if type(clipboard) ~= "function" and env and type(env.getgenv) == "function" then
-					local globals = env.getgenv()
-					clipboard = globals and (globals.setclipboard or globals.toclipboard)
+			for _, env in ipairs(executorEnvironments()) do
+				local clipboard = env.setclipboard or env.toclipboard
+				if type(clipboard) == "function" then
+					local ok = pcall(clipboard, value)
+					if ok then return true end
 				end
-				if type(clipboard) ~= "function" then error("Clipboard API unavailable") end
-				clipboard(value)
-			end)
-			return ok
+			end
+			return false
 		end
 		local unlockInProgress = false
 
@@ -6419,7 +6482,7 @@ __onrusha_modules["Core/Window"] = function()
         end
         Window._activeUI = ui
         task.spawn(function()
-            local ok, err = xpcall(ctx.PlayOnrushaLoading, debug.traceback)
+            local ok, err = xpcall(ctx.PlayOnrushaLoading, (debug and type(debug.traceback) == "function") and debug.traceback or tostring)
             if not ok then
                 warn("[Onrusha][LoadingIntro] Loading screen failed: " .. tostring(err))
                 local stuckOverlay = screenGui:FindFirstChild("OnrushaLoadingIntro")
