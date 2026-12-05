@@ -1115,7 +1115,7 @@ __onrusha_modules["Core/KeyGate"] = function()
 		local keyGateConfig = {
 			HttpService = game:GetService("HttpService"),
 			SavedKey = tostring(keyGateOptions.Key or options.Key or ""),
-			ValidateUrl = tostring(keyGateOptions.ValidateUrl or options.ValidateUrl or "https://web-production-90f6b.up.railway.app/validate")
+			ValidateUrl = tostring(keyGateOptions.ValidateUrl or options.ValidateUrl or "https://onrusha.fun/validate")
 		}
 		local discordUrl = tostring(keyGateOptions.DiscordUrl or options.DiscordUrl or "https://discord.com/invite/onrushahub")
 		if keyGateOptions.AutoDiscord ~= false then
@@ -2055,6 +2055,7 @@ __onrusha_modules["Core/Window"] = function()
 				if ctx.UpdateNavigationCanvasSize then ctx.UpdateNavigationCanvasSize() end
 			end)
 		end
+		ctx.RefreshNavigationLayout = refreshNavigationLayout
 		appearance:DropdownCreate({ Id = "system.navigation-position", Name = "Tab position", Description = "Place the tab bar on the left, above or below the content.", Options = { "Left", "Top", "Bottom" }, Default = ctx._settings.NavigationPosition }):OnChanged(function(value) ctx._settings.NavigationPosition = value; refreshNavigationLayout(true) end)
 		appearance:DropdownCreate({ Id = "system.navigation-display", Name = "Tab appearance", Description = "Choose text and icon visibility for navigation tabs.", Options = { "IconText", "IconsOnly", "Letters" }, Default = ctx._settings.NavigationDisplay }):OnChanged(function(value) ctx._settings.NavigationDisplay = value; refreshNavigationLayout(true) end)
 		appearance:DropdownCreate({ Id = "system.navigation-alignment", Name = "Tab alignment", Description = "Align the tab list to the start, center or end of its navigation area.", Options = { "Start", "Center", "End" }, Default = ctx._settings.NavigationAlignment }):OnChanged(function(value) ctx._settings.NavigationAlignment = value; refreshNavigationLayout(true) end)
@@ -2307,7 +2308,7 @@ __onrusha_modules["Core/Window"] = function()
 		local hudCollapsed = false
 		local updateHudMenuButton
 		local hudCollapseButton = make("TextButton", { Name = "HUDCollapseLegacy", Visible = false, Size = UDim2.fromOffset(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 1 }, hudGlass)
-		local hudMenuButton = make("TextButton", { Name = "HUDOpenMenu", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(82, 42), BackgroundTransparency = 0.06, BorderSizePixel = 0, AutoButtonColor = false, Text = "OPEN", TextSize = 10, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = ctx.Theme:Get().Text, Visible = false, ZIndex = 96, Selectable = true }, screenGui)
+		local hudMenuButton = make("TextButton", { Name = "HUDOpenMenu", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(82, 42), BackgroundTransparency = 0.06, BorderSizePixel = 0, AutoButtonColor = false, Text = "OPEN", TextSize = 10, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = ctx.Theme:Get().Text, Visible = false, ZIndex = 96, Selectable = true }, ctx.ScreenGui)
 		ctx.Theme:Bind(hudMenuButton, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(hudMenuButton, 14)
 		make("UIPadding", { PaddingRight = UDim.new(0, 12) }, hudMenuButton)
 		local hudMenuIcon = make("ImageLabel", { Name = "HUDOpenIcon", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0), Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1, BorderSizePixel = 0, Image = "rbxassetid://134185886177706", ImageColor3 = Color3.new(1, 1, 1), ScaleType = Enum.ScaleType.Fit, ZIndex = 97 }, hudMenuButton)
@@ -2334,9 +2335,9 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		cleanup:Add(hudMenuButton.MouseEnter:Connect(function()
 			if ctx.PlaySound then ctx.PlaySound("Hover") end
-			play(ctx, hudMenuButton, 0.12, { BackgroundTransparency = 0, Size = UDim2.fromOffset(86, 44) })
+			tween(ctx, hudMenuButton, 0.12, { BackgroundTransparency = 0, Size = UDim2.fromOffset(86, 44) })
 		end))
-		cleanup:Add(hudMenuButton.MouseLeave:Connect(function() play(ctx, hudMenuButton, 0.14, { BackgroundTransparency = 0.06, Size = UDim2.fromOffset(82, 42) }) end))
+		cleanup:Add(hudMenuButton.MouseLeave:Connect(function() tween(ctx, hudMenuButton, 0.14, { BackgroundTransparency = 0.06, Size = UDim2.fromOffset(82, 42) }) end))
 		cleanup:Add(hudMenuButton.Activated:Connect(function()
 			if ctx.PlaySound then ctx.PlaySound("Click") end
 			ui:SetOpen(true)
@@ -4122,7 +4123,7 @@ __onrusha_modules["Core/Window"] = function()
 			if not value and ctx.CloseLiveMonitor then ctx.CloseLiveMonitor(true) end
 			ui.IsOpen = value
 			if ctx.UpdateHUDVisibility then ctx.UpdateHUDVisibility() end
-			if updateHudMenuButton then updateHudMenuButton() end
+			-- UpdateHUDVisibility already refreshes the HUD menu button.
 			ctx._transitionId = (ctx._transitionId or 0) + 1
 			local transitionId = ctx._transitionId
 			if updateMobileOpenButton then updateMobileOpenButton() end
@@ -5168,7 +5169,7 @@ __onrusha_modules["Core/Window"] = function()
 			if config.Display then ctx._settings.NavigationDisplay = config.Display end
 			if config.Alignment then ctx._settings.NavigationAlignment = config.Alignment end
 			if config.Mode then ctx._settings.NavigationMode = config.Mode end
-			if refreshNavigationLayout then refreshNavigationLayout(true) elseif ctx.ApplyNavigationMode then ctx.ApplyNavigationMode(true) end
+			if ctx.RefreshNavigationLayout then ctx.RefreshNavigationLayout(true) elseif ctx.ApplyNavigationMode then ctx.ApplyNavigationMode(true) end
 			return ui
 		end
 		local seasonalPalettes = {
@@ -7166,7 +7167,7 @@ __onrusha_modules["Components/Controls"] = function()
 			component._popup = popup
 			ctx.Theme:Bind(popup, { BackgroundColor3 = "Sidebar" }); corner(popup, 9); stroke(popup, ctx)
 			local scroll = make("ScrollingFrame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 3, BorderSizePixel = 0, Active = true, ScrollingEnabled = true, ZIndex = 41 }, popup)
-			make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+			local imageOptionLayout = make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
 			make("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5) }, scroll)
 			local optionButtons = {}
 			local selectedImage = ""
