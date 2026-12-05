@@ -1,3 +1,33 @@
+-- Resolve optional executor capabilities without calling missing APIs.
+local function executorEnvironments()
+    local environments = { _G }
+    if typeof(getfenv) == "function" then local ok, env = pcall(getfenv, 0); if ok and type(env) == "table" then table.insert(environments, 1, env) end end
+    if typeof(getgenv) == "function" then local ok, env = pcall(getgenv); if ok and type(env) == "table" then table.insert(environments, 1, env) end end
+    return environments
+end
+local function compatibleRequest(options)
+    local lastError = "HTTP API unavailable"
+    for _, env in ipairs(executorEnvironments()) do
+        local candidates = { env.request, env.http_request }
+        for _, name in ipairs({ "syn", "fluxus", "http" }) do
+            if type(env[name]) == "table" and typeof(env[name].request) == "function" then table.insert(candidates, env[name].request) end
+        end
+        for _, fn in pairs(candidates) do
+            if typeof(fn) == "function" then
+                local ok, response = pcall(fn, options)
+                if ok and type(response) == "table" then return response end
+                lastError = tostring(response)
+            end
+        end
+    end
+    local ok, response = pcall(function() return game:GetService("HttpService"):RequestAsync(options) end)
+    if ok and type(response) == "table" then return response end
+    if options.Method == "GET" then
+        local fetched, body = pcall(function() return game:HttpGet(options.Url) end)
+        if fetched and type(body) == "string" then return { StatusCode = 200, Body = body } end
+    end
+    error(lastError .. "; " .. tostring(response))
+end
 --[=[
 Onrusha v2.5.48 — community Config Library integration
 Built for environments that allow loading this source as a Luau chunk.
@@ -288,20 +318,71 @@ __onrusha_modules["Core/ConfigManager"] = function()
 		return result
 	end
 
-	function ConfigManager:Import(json, name)
-		if type(json) ~= "string" or #json > 1024 * 512 then return false, "Configuration text is empty or too large" end
+	function ConfigManager:_parse(json)
+		if type(json) ~= "string" or #json > 1024 * 512 then return nil, "Configuration text is empty or too large" end
 		local ok, decoded = pcall(function() return HttpService:JSONDecode(json) end)
 		if not ok or type(decoded) ~= "table" or type(decoded.Values) ~= "table" then
-			return false, "Invalid Onrusha configuration JSON"
+			return nil, "Invalid Onrusha configuration JSON"
 		end
         local allowedFields = { Version = true, Name = true, Theme = true, ThemePalette = true, Scale = true, Position = true, Values = true, Settings = true }
-        for key in pairs(decoded) do if not allowedFields[key] then return false, "Configuration contains an unsupported field: " .. tostring(key) end end
-        if decoded.Theme ~= nil and type(decoded.Theme) ~= "string" then return false, "Invalid theme value" end
-        if decoded.ThemePalette ~= nil and type(decoded.ThemePalette) ~= "table" then return false, "Invalid theme palette" end
-        if decoded.Scale ~= nil and (type(decoded.Scale) ~= "number" or decoded.Scale ~= decoded.Scale) then return false, "Invalid scale value" end
-        if decoded.Settings ~= nil and type(decoded.Settings) ~= "table" then return false, "Invalid settings block" end
-        if decoded.Name ~= nil and type(decoded.Name) ~= "string" then return false, "Invalid config name" end
-        for id in pairs(decoded.Values) do if type(id) ~= "string" or #id > 128 then return false, "Invalid component identifier" end end
+		for key in pairs(decoded) do if not allowedFields[key] then return nil, "Configuration contains an unsupported field: " .. tostring(key) end end
+		if decoded.Theme ~= nil and type(decoded.Theme) ~= "string" then return nil, "Invalid theme value" end
+		if decoded.ThemePalette ~= nil and type(decoded.ThemePalette) ~= "table" then return nil, "Invalid theme palette" end
+		if decoded.Scale ~= nil and (type(decoded.Scale) ~= "number" or decoded.Scale ~= decoded.Scale) then return nil, "Invalid scale value" end
+		if decoded.Settings ~= nil and type(decoded.Settings) ~= "table" then return nil, "Invalid settings block" end
+		if decoded.Name ~= nil and type(decoded.Name) ~= "string" then return nil, "Invalid config name" end
+		for id in pairs(decoded.Values) do if type(id) ~= "string" or #id > 128 then return nil, "Invalid component identifier" end end
+		return decoded
+	end
+
+	local function sameValue(left, right, depth)
+		if type(left) ~= type(right) then return false end
+		if type(left) ~= "table" then return left == right end
+		if depth >= 8 then return false end
+		for key, value in pairs(left) do if not sameValue(value, right[key], depth + 1) then return false end end
+		for key in pairs(right) do if left[key] == nil then return false end end
+		return true
+	end
+
+	local function shortValue(value)
+		if typeof(value) == "Color3" then
+			return string.format("#%02X%02X%02X", math.floor(value.R * 255 + 0.5), math.floor(value.G * 255 + 0.5), math.floor(value.B * 255 + 0.5))
+		elseif typeof(value) == "EnumItem" then return value.Name
+		elseif type(value) == "boolean" then return value and "On" or "Off"
+		elseif type(value) == "table" then
+			local encoded, result = pcall(function() return HttpService:JSONEncode(value) end)
+			return encoded and tostring(result):sub(1, 45) or "Multiple values"
+		end
+		return tostring(value):sub(1, 45)
+	end
+
+	function ConfigManager:Preview(json)
+		local decoded, errorMessage = self:_parse(json)
+		if not decoded then return nil, errorMessage end
+		local changes = {}
+		for id, savedValue in pairs(decoded.Values) do
+			local component = self._owner._components[id]
+			if component and component._configurable ~= false and type(component.Get) == "function" and type(component.Set) == "function" then
+				local ok, current = pcall(function() return component:Get() end)
+				if ok and not sameValue(encodeValue(current), savedValue, 0) then
+					local nextValue = decodeValue(savedValue)
+					if nextValue ~= nil then table.insert(changes, { Name = tostring(component.Name or id), Kind = tostring(component.Type or "Setting"), Before = shortValue(current), After = shortValue(nextValue) }) end
+				end
+			end
+		end
+		if type(decoded.Theme) == "string" and decoded.Theme ~= self._owner.Theme:GetName() then
+			table.insert(changes, { Name = "Theme", Kind = "Appearance", Before = self._owner.Theme:GetName(), After = decoded.Theme })
+		end
+		if type(decoded.Scale) == "number" and decoded.Scale ~= self._owner._ctx._scale then
+			table.insert(changes, { Name = "UI scale", Kind = "Appearance", Before = shortValue(self._owner._ctx._scale), After = shortValue(decoded.Scale) })
+		end
+		table.sort(changes, function(a, b) return a.Kind == b.Kind and a.Name < b.Name or a.Kind < b.Kind end)
+		return changes
+	end
+
+	function ConfigManager:Import(json, name)
+		local decoded, errorMessage = self:_parse(json)
+		if not decoded then return false, errorMessage end
 		name = name or decoded.Name or "Imported"
 		if type(name) ~= "string" or name:gsub("%s", "") == "" then return false, "Invalid configuration name" end
 		decoded.Name = name
@@ -1115,7 +1196,7 @@ __onrusha_modules["Core/KeyGate"] = function()
 		local keyGateConfig = {
 			HttpService = game:GetService("HttpService"),
 			SavedKey = tostring(keyGateOptions.Key or options.Key or ""),
-			ValidateUrl = tostring(keyGateOptions.ValidateUrl or options.ValidateUrl or "https://web-production-90f6b.up.railway.app/validate")
+			ValidateUrl = tostring(keyGateOptions.ValidateUrl or options.ValidateUrl or "https://onrusha.fun/validate")
 		}
 		local discordUrl = tostring(keyGateOptions.DiscordUrl or options.DiscordUrl or "https://discord.com/invite/onrushahub")
 		if keyGateOptions.AutoDiscord ~= false then
@@ -1190,10 +1271,10 @@ __onrusha_modules["Core/KeyGate"] = function()
 		local function tryClipboard(value)
 			local ok = pcall(function()
 				local env = (type(getfenv) == "function") and getfenv(0) or _G
-				local clipboard = env and env.setclipboard
+				local clipboard = env and (env.setclipboard or env.toclipboard)
 				if type(clipboard) ~= "function" and env and type(env.getgenv) == "function" then
 					local globals = env.getgenv()
-					clipboard = globals and globals.setclipboard
+					clipboard = globals and (globals.setclipboard or globals.toclipboard)
 				end
 				if type(clipboard) ~= "function" then error("Clipboard API unavailable") end
 				clipboard(value)
@@ -1262,7 +1343,7 @@ __onrusha_modules["Core/KeyGate"] = function()
 				end
 			end
 
-			return nil
+			return compatibleRequest
 		end
 
 		local function validateKeyOnline(key)
@@ -1351,10 +1432,14 @@ __onrusha_modules["Core/KeyGate"] = function()
 				end
 			end
 
-			return false
-		end
+            if not ctx._cacheWarningShown then
+                ctx._cacheWarningShown = true
+                ui:Notify({ Title = "Local cache unavailable", Description = "Your executor cannot save files. The key stays in this session only.", Type = "Warning" })
+            end
+            return false
+        end
 
-		local function readLicenseKey()
+        local function readLicenseKey()
 			if keyGateConfig.SavedKey ~= "" then return keyGateConfig.SavedKey end
 			for _, env in ipairs(getLicenseEnvironments()) do
 				if type(env.readfile) == "function" then
@@ -2055,6 +2140,7 @@ __onrusha_modules["Core/Window"] = function()
 				if ctx.UpdateNavigationCanvasSize then ctx.UpdateNavigationCanvasSize() end
 			end)
 		end
+		ctx.RefreshNavigationLayout = refreshNavigationLayout
 		appearance:DropdownCreate({ Id = "system.navigation-position", Name = "Tab position", Description = "Place the tab bar on the left, above or below the content.", Options = { "Left", "Top", "Bottom" }, Default = ctx._settings.NavigationPosition }):OnChanged(function(value) ctx._settings.NavigationPosition = value; refreshNavigationLayout(true) end)
 		appearance:DropdownCreate({ Id = "system.navigation-display", Name = "Tab appearance", Description = "Choose text and icon visibility for navigation tabs.", Options = { "IconText", "IconsOnly", "Letters" }, Default = ctx._settings.NavigationDisplay }):OnChanged(function(value) ctx._settings.NavigationDisplay = value; refreshNavigationLayout(true) end)
 		appearance:DropdownCreate({ Id = "system.navigation-alignment", Name = "Tab alignment", Description = "Align the tab list to the start, center or end of its navigation area.", Options = { "Start", "Center", "End" }, Default = ctx._settings.NavigationAlignment }):OnChanged(function(value) ctx._settings.NavigationAlignment = value; refreshNavigationLayout(true) end)
@@ -2307,7 +2393,7 @@ __onrusha_modules["Core/Window"] = function()
 		local hudCollapsed = false
 		local updateHudMenuButton
 		local hudCollapseButton = make("TextButton", { Name = "HUDCollapseLegacy", Visible = false, Size = UDim2.fromOffset(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 1 }, hudGlass)
-		local hudMenuButton = make("TextButton", { Name = "HUDOpenMenu", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(82, 42), BackgroundTransparency = 0.06, BorderSizePixel = 0, AutoButtonColor = false, Text = "OPEN", TextSize = 10, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = ctx.Theme:Get().Text, Visible = false, ZIndex = 96, Selectable = true }, screenGui)
+		local hudMenuButton = make("TextButton", { Name = "HUDOpenMenu", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(82, 42), BackgroundTransparency = 0.06, BorderSizePixel = 0, AutoButtonColor = false, Text = "OPEN", TextSize = 10, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right, TextYAlignment = Enum.TextYAlignment.Center, TextColor3 = ctx.Theme:Get().Text, Visible = false, ZIndex = 96, Selectable = true }, ctx.ScreenGui)
 		ctx.Theme:Bind(hudMenuButton, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(hudMenuButton, 14)
 		make("UIPadding", { PaddingRight = UDim.new(0, 12) }, hudMenuButton)
 		local hudMenuIcon = make("ImageLabel", { Name = "HUDOpenIcon", AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0), Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1, BorderSizePixel = 0, Image = "rbxassetid://134185886177706", ImageColor3 = Color3.new(1, 1, 1), ScaleType = Enum.ScaleType.Fit, ZIndex = 97 }, hudMenuButton)
@@ -2334,9 +2420,9 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		cleanup:Add(hudMenuButton.MouseEnter:Connect(function()
 			if ctx.PlaySound then ctx.PlaySound("Hover") end
-			play(ctx, hudMenuButton, 0.12, { BackgroundTransparency = 0, Size = UDim2.fromOffset(86, 44) })
+			tween(ctx, hudMenuButton, 0.12, { BackgroundTransparency = 0, Size = UDim2.fromOffset(86, 44) })
 		end))
-		cleanup:Add(hudMenuButton.MouseLeave:Connect(function() play(ctx, hudMenuButton, 0.14, { BackgroundTransparency = 0.06, Size = UDim2.fromOffset(82, 42) }) end))
+		cleanup:Add(hudMenuButton.MouseLeave:Connect(function() tween(ctx, hudMenuButton, 0.14, { BackgroundTransparency = 0.06, Size = UDim2.fromOffset(82, 42) }) end))
 		cleanup:Add(hudMenuButton.Activated:Connect(function()
 			if ctx.PlaySound then ctx.PlaySound("Click") end
 			ui:SetOpen(true)
@@ -3123,7 +3209,24 @@ __onrusha_modules["Core/Window"] = function()
         end
 		local player = Players.LocalPlayer
 		assert(player, "Onrusha must be created from a client LocalScript")
-		local playerGui = game:GetService("CoreGui"):WaitForChild("RobloxGui")
+		local playerGui
+        local function usableParent(candidate)
+            if typeof(candidate) ~= "Instance" then return false end
+            local probe = Instance.new("ScreenGui")
+            local ok = pcall(function() probe.Parent = candidate end)
+            probe:Destroy()
+            if ok then playerGui = candidate end
+            return ok
+        end
+        for _, env in ipairs(executorEnvironments()) do
+            if typeof(env.gethui) == "function" then
+                local ok, parent = pcall(env.gethui)
+                if ok and usableParent(parent) then break end
+            end
+        end
+        if not playerGui then pcall(function() usableParent(game:GetService("CoreGui")) end) end
+        if not playerGui then playerGui = player:WaitForChild("PlayerGui", 10) end
+        assert(playerGui, "Onrusha could not access a GUI container")
 		local cleanup = Cleanup.new()
 		local theme = ThemeManager.new(options.Theme or "Minimal")
 		local ctx = {
@@ -4122,7 +4225,7 @@ __onrusha_modules["Core/Window"] = function()
 			if not value and ctx.CloseLiveMonitor then ctx.CloseLiveMonitor(true) end
 			ui.IsOpen = value
 			if ctx.UpdateHUDVisibility then ctx.UpdateHUDVisibility() end
-			if updateHudMenuButton then updateHudMenuButton() end
+			-- UpdateHUDVisibility already refreshes the HUD menu button.
 			ctx._transitionId = (ctx._transitionId or 0) + 1
 			local transitionId = ctx._transitionId
 			if updateMobileOpenButton then updateMobileOpenButton() end
@@ -5168,7 +5271,7 @@ __onrusha_modules["Core/Window"] = function()
 			if config.Display then ctx._settings.NavigationDisplay = config.Display end
 			if config.Alignment then ctx._settings.NavigationAlignment = config.Alignment end
 			if config.Mode then ctx._settings.NavigationMode = config.Mode end
-			if refreshNavigationLayout then refreshNavigationLayout(true) elseif ctx.ApplyNavigationMode then ctx.ApplyNavigationMode(true) end
+			if ctx.RefreshNavigationLayout then ctx.RefreshNavigationLayout(true) elseif ctx.ApplyNavigationMode then ctx.ApplyNavigationMode(true) end
 			return ui
 		end
 		local seasonalPalettes = {
@@ -6112,6 +6215,55 @@ __onrusha_modules["Core/Window"] = function()
         local configName = configInput("PublishName", "Config name", 0, 250); configName.Position = UDim2.new(0, 20, 1, -94)
         local configDescription = configInput("PublishDescription", "Description", 0, 250, 278); configDescription.Position = UDim2.new(0, 278, 1, -94)
         local configPublish = make("TextButton", { Text = "Publish for review", Position = UDim2.new(0, 20, 1, -51), Size = UDim2.new(1, -40, 0, 34), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 142 }, configPanel); theme:Bind(configPublish, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(configPublish, 8)
+        local diffOverlay = make("Frame", { Name = "ConfigDiffPreview", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(9, 10, 15), BackgroundTransparency = 0.02, Visible = false, Active = true, ZIndex = 150 }, configPanel)
+        local diffHeading = themedText(diffOverlay, theme, "REVIEW CHANGES", 16, "Text", true); diffHeading.Position = UDim2.fromOffset(20, 16); diffHeading.Size = UDim2.new(1, -40, 0, 25); diffHeading.ZIndex = 151
+        local diffSubtitle = themedText(diffOverlay, theme, "Nothing will change until you confirm.", 11, "SecondaryText", false); diffSubtitle.Position = UDim2.fromOffset(20, 43); diffSubtitle.Size = UDim2.new(1, -40, 0, 20); diffSubtitle.ZIndex = 151
+        local diffSummary = themedText(diffOverlay, theme, "", 11, "Accent", true); diffSummary.Position = UDim2.fromOffset(20, 75); diffSummary.Size = UDim2.new(1, -40, 0, 20); diffSummary.ZIndex = 151
+        local diffList = make("ScrollingFrame", { Name = "ChangedControls", Position = UDim2.fromOffset(20, 104), Size = UDim2.new(1, -40, 1, -164), BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 4, Active = true, ZIndex = 151 }, diffOverlay)
+        make("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, diffList)
+        local diffCancel = make("TextButton", { Text = "Cancel", Position = UDim2.new(0, 20, 1, -48), Size = UDim2.new(0.5, -26, 0, 34), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 152 }, diffOverlay); theme:Bind(diffCancel, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(diffCancel, 8)
+        local diffConfirm = make("TextButton", { Text = "Confirm Load", Position = UDim2.new(0.5, 6, 1, -48), Size = UDim2.new(0.5, -26, 0, 34), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 152 }, diffOverlay); theme:Bind(diffConfirm, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(diffConfirm, 8)
+        local pendingPreview, applyingPreview = nil, false
+        local function hideDiff()
+            if applyingPreview then return end
+            pendingPreview = nil
+            diffOverlay.Visible = false
+        end
+        local function showDiff(item, json)
+            local changes, errorMessage = ctx.Configs:Preview(json)
+            if not changes then ui:Notify({ Title = "Preview failed", Description = tostring(errorMessage), Type = "Error" }); return end
+            for _, child in ipairs(diffList:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
+            diffList.CanvasPosition = Vector2.zero
+            diffSubtitle.Text = "Load " .. tostring(item.title or "Community config") .. "? Review each change first."
+            diffSummary.Text = #changes == 0 and "No control values will change" or tostring(#changes) .. " control change(s)"
+            for index, change in ipairs(changes) do
+                local row = make("Frame", { Name = "Change_" .. index, Size = UDim2.new(1, -7, 0, 54), BorderSizePixel = 0, ZIndex = 152 }, diffList); theme:Bind(row, { BackgroundColor3 = "Background" }); corner(row, 8)
+                local name = themedText(row, theme, change.Kind .. "  ·  " .. change.Name, 11, "Text", true); name.Position = UDim2.fromOffset(10, 4); name.Size = UDim2.new(1, -20, 0, 22); name.ZIndex = 153
+                local values = themedText(row, theme, change.Before .. "  →  " .. change.After, 10, "SecondaryText", false); values.Position = UDim2.fromOffset(10, 28); values.Size = UDim2.new(1, -20, 0, 20); values.ZIndex = 153
+            end
+            pendingPreview = { Id = item.id, Title = tostring(item.title or "Community config"), Json = json }
+            diffOverlay.Visible = true
+        end
+        cleanup:Add(diffCancel.Activated:Connect(hideDiff))
+        cleanup:Add(diffConfirm.Activated:Connect(function()
+            if not pendingPreview or applyingPreview then return end
+            applyingPreview = true
+            diffConfirm.Text = "Loading..."
+            local selected = pendingPreview
+            local downloaded, requestError = ctx._configLibraryRequest("/download", { id = selected.Id })
+            if not downloaded or type(downloaded.config) ~= "table" or type(downloaded.config.config_json) ~= "string" then
+                ui:Notify({ Title = "Load failed", Description = tostring(requestError or "Invalid server response"), Type = "Error" })
+            elseif downloaded.config.config_json ~= selected.Json then
+                ui:Notify({ Title = "Config changed", Description = "Review the updated values before loading.", Type = "Error" })
+                showDiff({ id = selected.Id, title = selected.Title }, downloaded.config.config_json)
+            else
+                local imported, importError = ctx.Configs:Import(selected.Json, selected.Title)
+                ui:Notify({ Title = imported and "Config loaded" or "Load failed", Description = imported and "Reviewed changes were applied." or tostring(importError), Type = imported and "Success" or "Error" })
+                if imported then pendingPreview = nil; diffOverlay.Visible = false end
+            end
+            applyingPreview = false
+            diffConfirm.Text = "Confirm Load"
+        end))
         local gameOnly, newestFirst = true, false
         local function clearConfigRows()
             for _, child in ipairs(configList:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
@@ -6145,10 +6297,9 @@ __onrusha_modules["Core/Window"] = function()
                     ui:Notify({ Title = liked.liked and "Liked" or "Like removed", Type = "Success" })
                 end)
                 load.Activated:Connect(function()
-                    local downloaded, err = ctx._configLibraryRequest("/download", { id = item.id })
-                    if not downloaded or type(downloaded.config) ~= "table" then ui:Notify({ Title = "Load failed", Description = tostring(err), Type = "Error" }); return end
-                    local ok, importError = ctx.Configs:Import(downloaded.config.config_json, tostring(item.title or "Community config"))
-                    ui:Notify({ Title = ok and "Config loaded" or "Load failed", Description = ok and "All saved controls were applied." or tostring(importError), Type = ok and "Success" or "Error" })
+                    local details, err = ctx._configLibraryRequest("/details", { id = item.id })
+                    if not details or type(details.config) ~= "table" or type(details.config.config_json) ~= "string" then ui:Notify({ Title = "Preview failed", Description = tostring(err or "Invalid server response"), Type = "Error" }); return end
+                    showDiff(item, details.config.config_json)
                 end)
             end
         end
@@ -7166,7 +7317,7 @@ __onrusha_modules["Components/Controls"] = function()
 			component._popup = popup
 			ctx.Theme:Bind(popup, { BackgroundColor3 = "Sidebar" }); corner(popup, 9); stroke(popup, ctx)
 			local scroll = make("ScrollingFrame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 3, BorderSizePixel = 0, Active = true, ScrollingEnabled = true, ZIndex = 41 }, popup)
-			make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+			local imageOptionLayout = make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
 			make("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5) }, scroll)
 			local optionButtons = {}
 			local selectedImage = ""
