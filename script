@@ -1,3 +1,60 @@
+-- Local compatibility helpers: never overwrite the executor's global table library.
+local nativeTable = table
+local table = setmetatable({}, { __index = nativeTable })
+table.unpack = nativeTable.unpack or unpack
+table.pack = nativeTable.pack or function(...) return { n = select("#", ...), ... } end
+table.clone = nativeTable.clone or function(input)
+    local output = {}
+    for key, value in pairs(input) do output[key] = value end
+    return output
+end
+table.clear = nativeTable.clear or function(input)
+    for key in pairs(input) do input[key] = nil end
+end
+table.find = nativeTable.find or function(input, needle, startIndex)
+    for index = startIndex or 1, #input do
+        if input[index] == needle then return index end
+    end
+    return nil
+end
+table.create = nativeTable.create or function(size, value)
+    local result = {}
+    for index = 1, math.max(0, tonumber(size) or 0) do result[index] = value end
+    return result
+end
+
+local nativeMath = math
+local math = setmetatable({}, { __index = nativeMath })
+math.clamp = nativeMath.clamp or function(value, minValue, maxValue)
+    return nativeMath.max(minValue, nativeMath.min(maxValue, value))
+end
+math.round = nativeMath.round or function(value)
+    return nativeMath.floor(value + 0.5)
+end
+math.sign = nativeMath.sign or function(value)
+    return value > 0 and 1 or (value < 0 and -1 or 0)
+end
+
+local function onrushaTrace(err)
+    local message = tostring(err)
+    if type(debug) == "table" and type(debug.traceback) == "function" then
+        local ok, trace = pcall(debug.traceback, message, 2)
+        if ok and type(trace) == "string" then return trace end
+    end
+    return message
+end
+local function onrushaProtected(label, callback, ...)
+    local args = table.pack(...)
+    local ok, result = xpcall(function()
+        return table.pack(callback(table.unpack(args, 1, args.n)))
+    end, onrushaTrace)
+    if not ok then
+        warn("[Onrusha][" .. label .. "] " .. tostring(result))
+        error("[Onrusha][" .. label .. "] " .. tostring(result), 0)
+    end
+    return table.unpack(result, 1, result.n)
+end
+
 -- Compatibility scheduler for executors with incomplete task libraries.
 -- Keep it local: do not mutate global executor functions.
 local function onrushaScheduler()
@@ -8537,7 +8594,7 @@ __onrusha_modules["init"] = function()
 	function Onrusha.Create(first, second)
 		local options
 		if first == Onrusha then options = second else options = first end
-		return Window.new(options or {})
+		return onrushaProtected("Create", Window.new, options or {})
 	end
 
 	Onrusha.new = Onrusha.Create
@@ -8548,4 +8605,4 @@ end
 --Test function destroy
 
 -- Public entry point: returns the Onrusha API table.
-return __require("init")
+return onrushaProtected("Initialize", __require, "init")
