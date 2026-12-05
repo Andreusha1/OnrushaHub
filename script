@@ -1,5 +1,3 @@
--- откат 2 последних обновления из за багов
-
 --[=[
 Onrusha v2.5.48 — community Config Library integration
 Built for environments that allow loading this source as a Luau chunk.
@@ -1735,11 +1733,11 @@ __onrusha_modules["Core/Window"] = function()
 			end
 			return false
 		end
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
-		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(rightScroll, { ScrollBarImageColor3 = "Muted" })
 		local rightPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 2) }, rightScroll)
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
@@ -1748,16 +1746,17 @@ __onrusha_modules["Core/Window"] = function()
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
+			local canvasOffset = scroll.CanvasPosition.Y
+			local scrollTop = scroll.AbsolutePosition.Y
 			for _, child in ipairs(scroll:GetChildren()) do
 				if child:IsA("GuiObject") and child ~= layout and child ~= padding and child.Visible then
-					contentHeight = math.max(contentHeight, math.ceil(child.Position.Y.Offset + child.AbsoluteSize.Y))
+					local bottom = child.AbsolutePosition.Y - scrollTop + canvasOffset + child.AbsoluteSize.Y
+					contentHeight = math.max(contentHeight, math.ceil(bottom))
 				end
 			end
-			local paddingHeight = (padding.PaddingTop.Offset or 0) + (padding.PaddingBottom.Offset or 0)
-			local canvasHeight = math.max(0, contentHeight + paddingHeight + 4)
-			local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
-			if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
-			local maxCanvasY = math.max(0, math.max(canvasHeight, scroll.AbsoluteCanvasSize.Y) - scroll.AbsoluteSize.Y)
+			local paddingHeight = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
+			local canvasHeight = math.max(0, contentHeight + paddingHeight + 24)
+			local maxCanvasY = math.max(0, math.max(scroll.AbsoluteCanvasSize.Y, canvasHeight) - scroll.AbsoluteSize.Y)
 			if scroll.CanvasPosition.Y > maxCanvasY then scroll.CanvasPosition = Vector2.new(0, maxCanvasY) end
 		end
 		local function getSettingsScrollUnderMouse()
@@ -1800,69 +1799,6 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._cleanup:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshColumnCanvases))
 		refreshColumnCanvases()
 		tab._refreshScroll = refreshColumnCanvases
-		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
-			if not page.Visible or ctx._destroyed then return end
-			if input.UserInputType == Enum.UserInputType.MouseMovement then
-				updateParentScrollCapture()
-				return
-			end
-			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-			local mousePoints = getMousePoints()
-			local function underAnyPoint(guiObject)
-				for _, point in ipairs(mousePoints) do
-					if pointInside(guiObject, point) then return true end
-				end
-				return false
-			end
-			-- Nested function settings always own the wheel while the pointer is over them.
-			local settingsScroll = getSettingsScrollUnderMouse()
-			if settingsScroll then return end
-			-- Popup option lists have priority over the columns behind them.
-			local popupScroll
-			for index = #(ctx._popupRecords or {}), 1, -1 do
-				local record = ctx._popupRecords[index]
-				if record.Popup and record.Popup.Visible and underAnyPoint(record.Popup) then
-					for _, descendant in ipairs(record.Popup:GetDescendants()) do
-						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and underAnyPoint(descendant) then
-							popupScroll = descendant
-							break
-						end
-					end
-				end
-				if popupScroll then break end
-			end
-			local targetScroll = popupScroll
-			if not targetScroll then
-				for _, scroll in ipairs({ leftScroll, rightScroll }) do
-					if scroll.Visible and scroll.ScrollingEnabled and underAnyPoint(scroll) then
-						targetScroll = scroll
-						break
-					end
-				end
-			end
-			-- Fallback for inset/scale edge cases: if the pointer is on the page but a
-			-- child hitbox misses by a few pixels, route to the column under its X position.
-			if not targetScroll and underAnyPoint(page) then
-				if ctx._oneColumn or ctx._mobile then
-					targetScroll = leftScroll
-				else
-					local pageX = page.AbsolutePosition.X
-					local pageWidth = page.AbsoluteSize.X
-					local pointerX = mousePoints[1].X
-					local inset = Vector2.zero
-					pcall(function() inset = GuiService:GetGuiInset() end)
-					if pointerX < pageX or pointerX > pageX + pageWidth then pointerX = pointerX - inset.X end
-					targetScroll = pointerX < pageX + pageWidth * 0.5 and leftScroll or rightScroll
-				end
-			end
-			if targetScroll and targetScroll.Visible and targetScroll.ScrollingEnabled then
-				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
-				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
-				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
-			end
-		end)
-		ctx._cleanup:Add(wheelConnection)
 		if ctx._oneColumn or ctx._mobile then leftScroll.Size = UDim2.new(1, 0, 1, 0); rightScroll.Visible = false end
 		tab._defaultParent = leftScroll
 
