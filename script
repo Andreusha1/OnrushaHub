@@ -1,7 +1,5 @@
--- откат от 48 версии из за многочисленных багов 
-
 --[=[
-Onrusha v2.5.43 — restored stable scrolling behavior
+Onrusha v2.5.48 — community Config Library integration
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
@@ -222,13 +220,14 @@ __onrusha_modules["Core/ConfigManager"] = function()
 			local palette = decodeValue(config.ThemePalette)
 			if type(palette) == "table" then pcall(function() self._owner:CreateTheme(config.Theme, palette) end) end
 		end
-		if config.Theme then self._owner:SetTheme(config.Theme) end
-		if type(config.Scale) == "number" then self._owner:SetScale(config.Scale) end
+		if type(config.Theme) == "string" then pcall(function() self._owner:SetTheme(config.Theme) end) end
+		if type(config.Scale) == "number" and config.Scale == config.Scale then pcall(function() self._owner:SetScale(math.clamp(config.Scale, 0.65, 1.02)) end) end
 		local position = decodeValue(config.Position)
-		if typeof(position) == "UDim2" then self._owner:SetPosition(position) end
+		if typeof(position) == "UDim2" then pcall(function() self._owner:SetPosition(position) end) end
 		local settings = decodeValue(config.Settings)
 		if type(settings) == "table" then
-			for key, value in pairs(settings) do self._owner._settings[key] = value end
+            local allowedSettings = { AnimationsEnabled = true, AnimationSpeed = true, ReducedMotion = true, CompactMode = true, ShowDescriptions = true, RememberLastTab = true, BlurEnabled = true, BlurStrength = true, WindowParticles = true, WindowParticleStyle = true, WindowParticleSize = true, WindowParticleSpread = true, WindowParticleLifetime = true, WindowParticleGlow = true, WindowParticleTrails = true, DragEffectEnabled = true, DragOutlineEnabled = true, DragMode = true, DragEffectStyle = true, DragEffectIntensity = true, DragEffectSize = true, DragEffectLifetime = true, DragEffectGlow = true, DragEffectTrails = true, DragEffectColor = true, LowPerformance = true, HUDEnabled = true, HUDScale = true, HUDDock = true, HUDParticlesEnabled = true, HUDActiveFunctionsEnabled = true, HUDActivePosition = true, StreamerMode = true, InterfaceStyle = true, NavigationMode = true, NavigationPosition = true, NavigationDisplay = true, NavigationAlignment = true, MulticolorTabAccents = true, SeasonalUI = true, UIShadowEnabled = true, MuteSounds = true, SoundVolume = true, HoverVolume = true, ClickVolume = true, WindowSize = true, LastTab = true }
+			for key, value in pairs(settings) do if allowedSettings[key] then self._owner._settings[key] = value end end
 			if type(settings.WindowSize) == "table" and type(self._owner.SetWindowSize) == "function" then pcall(function() self._owner:SetWindowSize(settings.WindowSize) end) end
 			if type(settings.InterfaceStyle) == "string" and type(self._owner.SetInterfaceStyle) == "function" then pcall(function() self._owner:SetInterfaceStyle(settings.InterfaceStyle) end) end
 			if type(settings.NavigationPosition) == "string" or type(settings.NavigationDisplay) == "string" or type(settings.NavigationAlignment) == "string" then pcall(function() self._owner:SetNavigation({ Position = settings.NavigationPosition, Display = settings.NavigationDisplay, Alignment = settings.NavigationAlignment }) end) end
@@ -295,6 +294,14 @@ __onrusha_modules["Core/ConfigManager"] = function()
 		if not ok or type(decoded) ~= "table" or type(decoded.Values) ~= "table" then
 			return false, "Invalid Onrusha configuration JSON"
 		end
+        local allowedFields = { Version = true, Name = true, Theme = true, ThemePalette = true, Scale = true, Position = true, Values = true, Settings = true }
+        for key in pairs(decoded) do if not allowedFields[key] then return false, "Configuration contains an unsupported field: " .. tostring(key) end end
+        if decoded.Theme ~= nil and type(decoded.Theme) ~= "string" then return false, "Invalid theme value" end
+        if decoded.ThemePalette ~= nil and type(decoded.ThemePalette) ~= "table" then return false, "Invalid theme palette" end
+        if decoded.Scale ~= nil and (type(decoded.Scale) ~= "number" or decoded.Scale ~= decoded.Scale) then return false, "Invalid scale value" end
+        if decoded.Settings ~= nil and type(decoded.Settings) ~= "table" then return false, "Invalid settings block" end
+        if decoded.Name ~= nil and type(decoded.Name) ~= "string" then return false, "Invalid config name" end
+        for id in pairs(decoded.Values) do if type(id) ~= "string" or #id > 128 then return false, "Invalid component identifier" end end
 		name = name or decoded.Name or "Imported"
 		if type(name) ~= "string" or name:gsub("%s", "") == "" then return false, "Invalid configuration name" end
 		decoded.Name = name
@@ -1360,6 +1367,12 @@ __onrusha_modules["Core/KeyGate"] = function()
 			return ""
 		end
 
+        ctx._getConfigLibraryCredentials = function()
+            local key = readLicenseKey()
+            if key == "" then key = keyGateConfig.SavedKey end
+            return { Requester = getLicenseRequester(), Key = key, HWID = getLicenseHWID(), HttpService = keyGateConfig.HttpService, ValidateUrl = keyGateConfig.ValidateUrl }
+        end
+
 		local function finishKeyUnlock(key, expiresIn)
 			if ctx._destroyed then
 				return
@@ -1708,11 +1721,23 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		local page = make("Frame", { Name = "Page_" .. name:gsub("[^%w]", ""), BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Visible = false }, ctx.PageHost)
 		tab.Page = page
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local function getMousePoints()
+			local raw = UserInputService:GetMouseLocation()
+			local inset = Vector2.zero
+			pcall(function() inset = GuiService:GetGuiInset() end)
+			return { raw, raw - inset }
+		end
+		local function isUnderMouse(guiObject)
+			for _, point in ipairs(getMousePoints()) do
+				if pointInside(guiObject, point) then return true end
+			end
+			return false
+		end
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
-		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(rightScroll, { ScrollBarImageColor3 = "Muted" })
 		local rightPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 2) }, rightScroll)
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
@@ -1721,26 +1746,27 @@ __onrusha_modules["Core/Window"] = function()
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
+			local canvasOffset = scroll.CanvasPosition.Y
+			local scrollTop = scroll.AbsolutePosition.Y
 			for _, child in ipairs(scroll:GetChildren()) do
 				if child:IsA("GuiObject") and child ~= layout and child ~= padding and child.Visible then
-					contentHeight = math.max(contentHeight, math.ceil(child.Position.Y.Offset + child.AbsoluteSize.Y))
+					local bottom = child.AbsolutePosition.Y - scrollTop + canvasOffset + child.AbsoluteSize.Y
+					contentHeight = math.max(contentHeight, math.ceil(bottom))
 				end
 			end
-			local paddingHeight = (padding.PaddingTop.Offset or 0) + (padding.PaddingBottom.Offset or 0)
-			local canvasHeight = math.max(0, contentHeight + paddingHeight + 4)
-			local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
-			if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
-			local maxCanvasY = math.max(0, math.max(canvasHeight, scroll.AbsoluteCanvasSize.Y) - scroll.AbsoluteSize.Y)
+			local paddingHeight = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
+			local canvasHeight = math.max(0, contentHeight + paddingHeight + 24)
+		local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
+		if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
+		local maxCanvasY = math.max(0, canvasHeight - scroll.AbsoluteSize.Y)
 			if scroll.CanvasPosition.Y > maxCanvasY then scroll.CanvasPosition = Vector2.new(0, maxCanvasY) end
 		end
 		local function getSettingsScrollUnderMouse()
 			local mouse = UserInputService:GetMouseLocation()
 			local found
 			for _, descendant in ipairs(page:GetDescendants()) do
-				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
-					local canvasHeight = math.max(descendant.AbsoluteCanvasSize.Y, descendant.CanvasSize.Y.Offset)
-					local maxScroll = math.max(0, canvasHeight - descendant.AbsoluteSize.Y)
-					if maxScroll > 2 and (not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y) then found = descendant end
+				if descendant:IsA("ScrollingFrame") and descendant.Name == "SettingsScroll" and descendant.Visible and descendant.ScrollingEnabled and isUnderMouse(descendant) then
+					if not found or descendant.AbsoluteSize.Y < found.AbsoluteSize.Y then found = descendant end
 				end
 			end
 			return found
@@ -1775,60 +1801,6 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._cleanup:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshColumnCanvases))
 		refreshColumnCanvases()
 		tab._refreshScroll = refreshColumnCanvases
-		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
-			if not page.Visible or ctx._destroyed then return end
-			if input.UserInputType == Enum.UserInputType.MouseMovement then
-				updateParentScrollCapture()
-				return
-			end
-			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
-			local mouse = UserInputService:GetMouseLocation()
-			local settingsScroll = getSettingsScrollUnderMouse()
-			if settingsScroll then
-				updateParentScrollCapture()
-				return
-			end
-			updateParentScrollCapture()
-			-- Open popup lists have priority over the page columns beneath them.
-			-- Returning here lets the nested ScrollingFrame handle its own wheel input.
-			local popupScroll
-			for index = #(ctx._popupRecords or {}), 1, -1 do
-				local record = ctx._popupRecords[index]
-				if record.Popup and record.Popup.Visible and pointInside(record.Popup, mouse) then
-					for _, descendant in ipairs(record.Popup:GetDescendants()) do
-						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and pointInside(descendant, mouse) then
-							popupScroll = descendant
-							break
-						end
-					end
-				end
-				if popupScroll then break end
-			end
-			if popupScroll then
-				local canvasHeight = math.max(popupScroll.AbsoluteCanvasSize.Y, popupScroll.CanvasSize.Y.Offset)
-				local maxY = math.max(0, canvasHeight - popupScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(popupScroll.CanvasPosition.Y - input.Position.Z * 52, 0, maxY)
-				popupScroll.CanvasPosition = Vector2.new(popupScroll.CanvasPosition.X, nextY)
-				return
-			end
-			local targetScroll
-			for _, scroll in ipairs({ leftScroll, rightScroll }) do
-				if scroll.Visible and scroll.ScrollingEnabled then
-					local position, size = scroll.AbsolutePosition, scroll.AbsoluteSize
-					if mouse.X >= position.X and mouse.X <= position.X + size.X and mouse.Y >= position.Y and mouse.Y <= position.Y + size.Y then
-						targetScroll = scroll
-						break
-					end
-				end
-			end
-			if targetScroll and targetScroll.ScrollingEnabled then
-				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
-				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
-				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
-				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
-			end
-		end)
-		ctx._cleanup:Add(wheelConnection)
 		if ctx._oneColumn or ctx._mobile then leftScroll.Size = UDim2.new(1, 0, 1, 0); rightScroll.Visible = false end
 		tab._defaultParent = leftScroll
 
@@ -1984,6 +1956,7 @@ __onrusha_modules["Core/Window"] = function()
 
 	local function buildSettings(ctx, ui, theme, cleanup, options)
 		local settingsTab = createTab(ctx, { Name = "Settings", Icon = "S", Description = "Personalize the Onrusha experience" }, true)
+		local configLibraryTab = createTab(ctx, { Name = "Config Library", Icon = "C", Description = "Share and import community configurations" }, false)
 		local monochromeThemes = {
 			["Black & White"] = true, Minimal = true, Graphite = true, Terminal = true, Carbon = true, Ash = true,
 			Steel = true, ["Paper Mono"] = true, ["Terminal Mono"] = true, Ink = true, ["Graphite Mono"] = true,
@@ -3044,10 +3017,93 @@ __onrusha_modules["Core/Window"] = function()
 			local ok, err = ctx.Configs:Import(jsonComponent and jsonComponent:Get() or "", nameComponent and nameComponent:Get() or nil)
 			ui:Notify({ Title = ok and "Configuration imported" or "Import failed", Description = ok and "The configuration has been applied." or tostring(err), Type = ok and "Success" or "Error" })
 		end)
+        local function configRequest(endpoint, payload)
+            if type(ctx._configLibraryRequest) ~= "function" then return nil, "Config Library connection is not initialized." end
+            return ctx._configLibraryRequest(endpoint, payload)
+        end
+        local libraryIntro = configLibraryTab:SectionCreate({ Name = "Community Config Library", Side = "Left" })
+        libraryIntro:ParagraphCreate({ Id = "config-library.intro", Name = "Share your setup", Text = "Publish a configuration for moderation, browse community uploads and import a config only when you choose to." })
+        local publishSection = configLibraryTab:SectionCreate({ Name = "Publish configuration", Side = "Left" })
+        publishSection:InputCreate({ Id = "config-library.title", Name = "Config title", Default = "", Placeholder = "My setup", MaxLength = 48 })
+        publishSection:InputCreate({ Id = "config-library.description", Name = "Description", Default = "", Placeholder = "What does this config change?", MaxLength = 240, MultiLine = true })
+        publishSection:InputCreate({ Id = "config-library.game", Name = "Game", Default = "", Placeholder = "Game name", MaxLength = 80 })
+        publishSection:ButtonCreate({ Id = "config-library.publish", Name = "Publish current config", Description = "Uploads the current Onrusha settings for moderation. One submission per hour.", ButtonText = "Publish" }):OnClick(function()
+            local titleControl = ctx._components["config-library.title"]
+            local descriptionControl = ctx._components["config-library.description"]
+            local gameControl = ctx._components["config-library.game"]
+            local title = titleControl and tostring(titleControl:Get() or "") or ""
+            local description = descriptionControl and tostring(descriptionControl:Get() or "") or ""
+            local gameName = gameControl and tostring(gameControl:Get() or "") or ""
+            if #title < 2 then ui:Notify({ Title = "Config title required", Description = "Enter a title with at least 2 characters.", Type = "Error" }); return end
+            local json, exportError = ctx.Configs:Export()
+            if not json then ui:Notify({ Title = "Export failed", Description = tostring(exportError), Type = "Error" }); return end
+            local localPlayer = game:GetService("Players").LocalPlayer
+            local result, requestError = configRequest("/submit", { title = title, description = description, suggested_game = gameName, place_id = game.PlaceId, author = tostring(localPlayer and (localPlayer.DisplayName or localPlayer.Name) or "Onrusha User"), config_json = json })
+            if not result then ui:Notify({ Title = "Publish failed", Description = tostring(requestError or "Config Library is unavailable."), Type = "Error" }); return end
+            ui:Notify({ Title = "Sent for moderation", Description = "Your config was submitted and is waiting for review.", Type = "Success" })
+        end)
+
+        local browseSection = configLibraryTab:SectionCreate({ Name = "Browse community configs", Side = "Right" })
+        browseSection:InputCreate({ Id = "config-library.search", Name = "Search", Default = "", Placeholder = "Search configs", MaxLength = 80 })
+        browseSection:InputCreate({ Id = "config-library.filter-game", Name = "Game filter", Default = "", Placeholder = "All games", MaxLength = 80 })
+        browseSection:DropdownCreate({ Id = "config-library.sort", Name = "Sort by", Options = { "Popular", "Newest", "Most viewed", "Most downloaded" }, Default = "Popular" })
+        local libraryResults = make("TextLabel", { Name = "ConfigLibraryResults", Size = UDim2.new(1, 0, 0, 220), BackgroundTransparency = 0.08, BorderSizePixel = 0, Text = "Press Refresh to load approved community configs.", TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.GothamMedium, TextSize = 11, AutomaticSize = Enum.AutomaticSize.None }, browseSection.Content)
+        theme:Bind(libraryResults, { BackgroundColor3 = "Card", TextColor3 = "SecondaryText" })
+        corner(libraryResults, 8)
+        local libraryResultsPadding = make("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, libraryResults)
+        local cachedLibraryItems = {}
+        local function refreshConfigLibrary()
+            local searchControl = ctx._components["config-library.search"]
+            local gameControl = ctx._components["config-library.filter-game"]
+            local sortControl = ctx._components["config-library.sort"]
+            local sortValue = sortControl and tostring(sortControl:Get() or "Popular") or "Popular"
+            local sortMap = { ["Popular"] = "popular", ["Newest"] = "newest", ["Most viewed"] = "views", ["Most downloaded"] = "downloads" }
+            local result, requestError = configRequest("/list", { query = searchControl and tostring(searchControl:Get() or "") or "", game = gameControl and tostring(gameControl:Get() or "") or "", sort = sortMap[sortValue] or "popular", page = 1 })
+            if not result then
+                libraryResults.Text = "Could not load configs.\n" .. tostring(requestError or "Config Library is unavailable.")
+                ui:Notify({ Title = "Library unavailable", Description = tostring(requestError or "Request failed."), Type = "Error" })
+                return
+            end
+            cachedLibraryItems = type(result.items) == "table" and result.items or {}
+            if #cachedLibraryItems == 0 then libraryResults.Text = "No approved configs found. Try another search or game filter."; return end
+            local lines = { "APPROVED CONFIGS  /  " .. tostring(result.total or #cachedLibraryItems) .. " total", "" }
+            for index, item in ipairs(cachedLibraryItems) do
+                table.insert(lines, string.format("%02d  %s  [ID: %s]", index, tostring(item.title or "Untitled"), tostring(item.id)))
+                table.insert(lines, string.format("     %s  |  by %s", tostring(item.game or "Unassigned"), tostring(item.author or "Unknown")))
+                table.insert(lines, string.format("     %s likes  |  %s views  |  %s downloads", tostring(item.likes or 0), tostring(item.views or 0), tostring(item.downloads or 0)))
+                table.insert(lines, "")
+            end
+            libraryResults.Text = table.concat(lines, "\n")
+        end
+        browseSection:ButtonCreate({ Id = "config-library.refresh", Name = "Refresh catalog", ButtonText = "Refresh" }):OnClick(refreshConfigLibrary)
+
+        local importSection = configLibraryTab:SectionCreate({ Name = "Import / Like", Side = "Right" })
+        importSection:InputCreate({ Id = "config-library.config-id", Name = "Config ID", Default = "", Placeholder = "Enter config ID", MaxLength = 12 })
+        importSection:ButtonCreate({ Id = "config-library.download", Name = "Download and import", Description = "Downloads the selected approved config and applies it to this UI.", ButtonText = "Download & Import" }):OnClick(function()
+            local idControl = ctx._components["config-library.config-id"]
+            local configId = tonumber(idControl and idControl:Get())
+            if not configId or configId < 1 or configId % 1 ~= 0 then ui:Notify({ Title = "Invalid config ID", Description = "Enter a numeric ID from the catalog.", Type = "Error" }); return end
+            local result, requestError = configRequest("/download", { id = configId })
+            if not result or type(result.config) ~= "table" or type(result.config.config_json) ~= "string" then ui:Notify({ Title = "Download failed", Description = tostring(requestError or "The server returned an invalid config."), Type = "Error" }); return end
+            local imported, importError = ctx.Configs:Import(result.config.config_json, tostring(result.config.title or "Community config"))
+            if not imported then ui:Notify({ Title = "Import failed", Description = tostring(importError), Type = "Error" }); return end
+            ui:Notify({ Title = "Config imported", Description = "The community configuration has been applied.", Type = "Success" })
+        end)
+        importSection:ButtonCreate({ Id = "config-library.like", Name = "Like config", ButtonText = "Like / Unlike" }):OnClick(function()
+            local idControl = ctx._components["config-library.config-id"]
+            local configId = tonumber(idControl and idControl:Get())
+            if not configId or configId < 1 or configId % 1 ~= 0 then ui:Notify({ Title = "Invalid config ID", Description = "Enter a numeric ID from the catalog.", Type = "Error" }); return end
+            local result, requestError = configRequest("/like", { id = configId })
+            if not result then ui:Notify({ Title = "Like failed", Description = tostring(requestError or "Request failed."), Type = "Error" }); return end
+            ui:Notify({ Title = result.liked and "Config liked" or "Like removed", Description = tostring(result.likes or 0) .. " likes", Type = "Success" })
+            refreshConfigLibrary()
+        end)
+        if configLibraryTab._refreshScroll then configLibraryTab._refreshScroll() end
+
 		local about = settingsTab:SectionCreate({ Name = "About", Side = "Left" })
-		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.43" })
+		about:LabelCreate({ Id = "system.version", Name = "Onrusha UI Framework | 2.5.48" })
 		about:ParagraphCreate({ Id = "system.info", Name = "Designed for Roblox Studio", Text = "A modular, responsive UI framework for games you develop. Visual effects and client settings never replace server-side validation." })
-		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.43", Text = "Restored the previous stable main-column scrolling behavior. Existing Discord invite updates and other interface fixes are preserved." })
+		about:ParagraphCreate({ Id = "system.changelog", Name = "Changelog - 2.5.48", Text = "Added the community Config Library tab with authenticated browsing, publishing, likes and explicit download/import actions. Existing local config management remains available." })
 		if settingsTab._refreshScroll then settingsTab._refreshScroll() end
 		task.defer(function()
 			RunService.Heartbeat:Wait()
@@ -3527,7 +3583,7 @@ __onrusha_modules["Core/Window"] = function()
 
 		local ui = {}
 		ctx.UI = ui
-		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.44"
+		ui._ctx = ctx; ui.Theme = theme; ui.Version = "2.5.48"
 		ui._settings = ctx._settings; ui._components = ctx._components; ui._tabs = ctx._tabs
 		local interfaceStyleRules = {
 			Classic = { Window = 5, Card = 5, Control = 4 }, Rounded = { Window = 18, Card = 12, Control = 8 },
@@ -5964,7 +6020,157 @@ __onrusha_modules["Core/Window"] = function()
 		})
 		updateMobileOpenButton()
 
-		buildSettings(ctx, ui, theme, cleanup, options)
+        ctx._configLibraryRequest = function(endpoint, payload)
+            if not ctx._keyUnlocked then return nil, "Unlock Onrusha with an active license first." end
+            local credentials = ctx._getConfigLibraryCredentials and ctx._getConfigLibraryCredentials()
+            if type(credentials) ~= "table" then return nil, "License context is unavailable." end
+            local requester = credentials.Requester
+            if type(requester) ~= "function" then return nil, "Executor HTTP request API is unavailable." end
+            local licenseKey = credentials.Key
+            if type(licenseKey) ~= "string" or licenseKey == "" then return nil, "No activated license key was found." end
+            local requestPayload = type(payload) == "table" and table.clone(payload) or {}
+            requestPayload.key = licenseKey
+            requestPayload.hwid = credentials.HWID
+            local encodedOK, body = pcall(function() return credentials.HttpService:JSONEncode(requestPayload) end)
+            if not encodedOK then return nil, "Could not encode the request." end
+            local baseUrl = tostring(options.ConfigLibraryUrl or credentials.ValidateUrl):gsub("/validate/?$", "")
+            local path = "/api/config-library" .. endpoint
+            local method = "POST"
+            if endpoint == "/list" then
+                method = "GET"
+                path = "/api/configs?q=" .. credentials.HttpService:UrlEncode(tostring(requestPayload.query or "")) .. "&sort=" .. credentials.HttpService:UrlEncode(tostring(requestPayload.sort or "popular"))
+                if requestPayload.game and requestPayload.game ~= "" then path = path .. "&game=" .. credentials.HttpService:UrlEncode(tostring(requestPayload.game)) end
+                if requestPayload.place_id then path = path .. "&place_id=" .. tostring(requestPayload.place_id) end
+            elseif endpoint == "/submit" then
+                path = "/api/configs/upload"
+            elseif endpoint == "/like" then
+                path = "/api/configs/" .. tostring(requestPayload.id) .. "/like"
+            end
+            local requestOptions = { Url = baseUrl .. path, Method = method, Headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" } }
+            if method == "POST" then requestOptions.Body = body end
+            local requestOK, response = pcall(requester, requestOptions)
+            if not requestOK or type(response) ~= "table" then return nil, "Could not connect to Onrusha servers." end
+            local responseBody = response.Body or response.body
+            if type(responseBody) ~= "string" then return nil, "The server returned an empty response." end
+            local decodeOK, decoded = pcall(function() return credentials.HttpService:JSONDecode(responseBody) end)
+            if not decodeOK or type(decoded) ~= "table" then return nil, "The server returned invalid JSON." end
+            local statusCode = tonumber(response.StatusCode or response.Status or response.status_code or 200) or 200
+            if statusCode < 200 or statusCode >= 300 or decoded.ok == false then
+                local retry = tonumber(decoded.retry_after)
+                local message = tostring(decoded.error or decoded.reason or ("HTTP " .. tostring(statusCode)))
+                if retry then message = message .. " Try again in " .. tostring(math.ceil(retry / 60)) .. " minute(s)." end
+                return nil, message
+            end
+            return decoded
+        end
+        -- Config Manager is a separate floating tool window. The older Config Library
+        -- tab remains for scripts which already depend on its component identifiers.
+        local lucideIcons
+        local lucideOK, lucideResult = pcall(function()
+            if type(options.LucideIcons) == "table" then return options.LucideIcons end
+            local module = game:GetService("ReplicatedStorage"):FindFirstChild("Lucide")
+            return module and require(module) or nil
+        end)
+        if lucideOK and type(lucideResult) == "table" then lucideIcons = lucideResult end
+        local function addConfigIcon(parent, iconName, position, size)
+            if not lucideIcons or type(lucideIcons.GetAsset) ~= "function" then return false end
+            local ok, asset = pcall(lucideIcons.GetAsset, iconName, 48)
+            if not ok or not asset then return false end
+            local icon = make("ImageLabel", { Name = "Lucide_" .. iconName, Image = asset.Url, ImageRectSize = asset.ImageRectSize, ImageRectOffset = asset.ImageRectOffset, Position = position, Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, ZIndex = parent.ZIndex + 1 }, parent)
+            theme:Bind(icon, { ImageColor3 = "Accent" })
+            return true
+        end
+        local configButton = make("TextButton", { Name = "ConfigManagerButton", Position = UDim2.new(1, -300, 0, 7), Size = UDim2.fromOffset(26, 26), Text = "C", Font = Enum.Font.GothamBold, TextSize = 13, BorderSizePixel = 0, ZIndex = 5 }, topbar)
+        theme:Bind(configButton, { BackgroundColor3 = "Hover", TextColor3 = "Accent" }); corner(configButton, 8)
+        if addConfigIcon(configButton, "sliders-horizontal", UDim2.fromOffset(5, 5), 16) then configButton.Text = "" end
+        local configPanel = make("CanvasGroup", { Name = "ConfigManager", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.52), Size = UDim2.fromOffset(560, 510), GroupTransparency = 1, Visible = false, Active = true, ClipsDescendants = true, ZIndex = 140 }, screenGui)
+        local configScale = make("UIScale", { Scale = 1 }, configPanel)
+        local function updateConfigScale()
+            configScale.Scale = math.min(1, math.max(0.5, (screenGui.AbsoluteSize.X - 20) / 560), math.max(0.5, (screenGui.AbsoluteSize.Y - 20) / 510))
+        end
+        cleanup:Add(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateConfigScale))
+        updateConfigScale()
+        theme:Bind(configPanel, { BackgroundColor3 = "Card" }); corner(configPanel, 16)
+        local configStroke = make("UIStroke", { Thickness = 1, Transparency = 0.1 }, configPanel); theme:Bind(configStroke, { Color = "Border" })
+        local configTitle = themedText(configPanel, theme, "CONFIG MANAGER", 17, "Text", true); configTitle.Position = UDim2.fromOffset(20, 12); configTitle.Size = UDim2.new(1, -80, 0, 28); configTitle.ZIndex = 141
+        local configStatus = themedText(configPanel, theme, "●  Checking connection", 10, "Muted", true); configStatus.Position = UDim2.fromOffset(21, 40); configStatus.Size = UDim2.new(1, -80, 0, 18); configStatus.ZIndex = 141
+        local configClose = make("TextButton", { Text = "×", Font = Enum.Font.GothamBold, TextSize = 18, Position = UDim2.new(1, -42, 0, 14), Size = UDim2.fromOffset(28, 28), ZIndex = 142 }, configPanel); theme:Bind(configClose, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(configClose, 8)
+        local function configInput(name, hint, y, width, x)
+            local box = make("TextBox", { Name = name, Position = UDim2.fromOffset(x or 20, y), Size = UDim2.fromOffset(width or 310, 34), Text = "", PlaceholderText = hint, ClearTextOnFocus = false, Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 142 }, configPanel)
+            theme:Bind(box, { BackgroundColor3 = "Background", TextColor3 = "Text", PlaceholderColor3 = "Muted" }); corner(box, 8)
+            make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, box)
+            return box
+        end
+        local configSearch = configInput("ConfigSearch", "Search approved configs...", 68, 308)
+        addConfigIcon(configSearch, "search", UDim2.fromOffset(282, 9), 16)
+        local configFilter = make("TextButton", { Text = "Current game", Position = UDim2.fromOffset(338, 68), Size = UDim2.fromOffset(110, 34), Font = Enum.Font.GothamMedium, TextSize = 11, ZIndex = 142 }, configPanel); theme:Bind(configFilter, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(configFilter, 8)
+        local configSort = make("TextButton", { Text = "♥ Likes", Position = UDim2.fromOffset(454, 68), Size = UDim2.fromOffset(86, 34), Font = Enum.Font.GothamMedium, TextSize = 11, ZIndex = 142 }, configPanel); theme:Bind(configSort, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(configSort, 8)
+        local configList = make("ScrollingFrame", { Name = "ApprovedConfigs", Position = UDim2.fromOffset(20, 110), Size = UDim2.new(1, -40, 1, -244), BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 4, Active = true, ZIndex = 141 }, configPanel)
+        local configLayout = make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, configList)
+        local configDivider = make("Frame", { Position = UDim2.new(0, 20, 1, -126), Size = UDim2.new(1, -40, 0, 1), BorderSizePixel = 0, ZIndex = 141 }, configPanel); theme:Bind(configDivider, { BackgroundColor3 = "Border" })
+        local configPublishTitle = themedText(configPanel, theme, "SAVE & PUBLISH", 11, "Accent", true); configPublishTitle.Position = UDim2.new(0, 20, 1, -119); configPublishTitle.Size = UDim2.fromOffset(200, 19); configPublishTitle.ZIndex = 141
+        local configName = configInput("PublishName", "Config name", 0, 250); configName.Position = UDim2.new(0, 20, 1, -94)
+        local configDescription = configInput("PublishDescription", "Description", 0, 250, 278); configDescription.Position = UDim2.new(0, 278, 1, -94)
+        local configPublish = make("TextButton", { Text = "Publish for review", Position = UDim2.new(0, 20, 1, -51), Size = UDim2.new(1, -40, 0, 34), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 142 }, configPanel); theme:Bind(configPublish, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(configPublish, 8)
+        local gameOnly, newestFirst = true, false
+        local function clearConfigRows()
+            for _, child in ipairs(configList:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
+        end
+        local function refreshConfigCards()
+            local result, requestError = ctx._configLibraryRequest("/list", { query = configSearch.Text, place_id = gameOnly and game.PlaceId or nil, sort = newestFirst and "newest" or "popular", page = 1 })
+            clearConfigRows()
+            if not result then
+                configStatus.Text = "●  Offline · " .. tostring(requestError or "Connection failed")
+                ui:Notify({ Title = "Config Manager unavailable", Description = tostring(requestError), Type = "Error" })
+                return
+            end
+            configStatus.Text = "●  Connected · " .. tostring(result.total or 0) .. " approved configs"
+            local items = type(result.items) == "table" and result.items or {}
+            if #items == 0 then
+                local empty = themedText(configList, theme, "No approved configs for this filter.", 12, "Muted", false); empty.Size = UDim2.new(1, -8, 0, 40); empty.ZIndex = 142
+            end
+            for _, item in ipairs(items) do
+                local card = make("Frame", { Name = "Config_" .. tostring(item.id), Size = UDim2.new(1, -8, 0, 86), ZIndex = 142 }, configList); theme:Bind(card, { BackgroundColor3 = "Background" }); corner(card, 10)
+                local title = themedText(card, theme, tostring(item.title or "Untitled"), 13, "Text", true); title.Position = UDim2.fromOffset(12, 6); title.Size = UDim2.new(1, -190, 0, 24); title.ZIndex = 143
+                local meta = themedText(card, theme, "by " .. tostring(item.author or "Unknown") .. "  ·  " .. tostring(item.created_at or ""):sub(1, 10), 10, "Muted", false); meta.Position = UDim2.fromOffset(12, 31); meta.Size = UDim2.new(1, -180, 0, 20); meta.ZIndex = 143
+                local gameLabel = themedText(card, theme, tostring(item.game or "All games"), 10, "SecondaryText", false); gameLabel.Position = UDim2.fromOffset(12, 58); gameLabel.Size = UDim2.new(1, -180, 0, 19); gameLabel.ZIndex = 143
+                local like = make("TextButton", { Text = "♥ " .. tostring(item.likes or 0), Position = UDim2.new(1, -164, 0, 26), Size = UDim2.fromOffset(74, 34), Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 143 }, card); theme:Bind(like, { BackgroundColor3 = "Hover", TextColor3 = "Accent" }); corner(like, 7)
+                local hasHeartIcon = addConfigIcon(like, "heart", UDim2.fromOffset(8, 10), 14)
+                if hasHeartIcon then like.Text = tostring(item.likes or 0) end
+                local load = make("TextButton", { Text = "Load", Position = UDim2.new(1, -84, 0, 26), Size = UDim2.fromOffset(72, 34), Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 143 }, card); theme:Bind(load, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(load, 7)
+                like.Activated:Connect(function()
+                    local liked, err = ctx._configLibraryRequest("/like", { id = item.id })
+                    if not liked then ui:Notify({ Title = "Like failed", Description = tostring(err), Type = "Error" }); return end
+                    like.Text = (hasHeartIcon and "" or "♥ ") .. tostring(liked.likes or 0)
+                    ui:Notify({ Title = liked.liked and "Liked" or "Like removed", Type = "Success" })
+                end)
+                load.Activated:Connect(function()
+                    local downloaded, err = ctx._configLibraryRequest("/download", { id = item.id })
+                    if not downloaded or type(downloaded.config) ~= "table" then ui:Notify({ Title = "Load failed", Description = tostring(err), Type = "Error" }); return end
+                    local ok, importError = ctx.Configs:Import(downloaded.config.config_json, tostring(item.title or "Community config"))
+                    ui:Notify({ Title = ok and "Config loaded" or "Load failed", Description = ok and "All saved controls were applied." or tostring(importError), Type = ok and "Success" or "Error" })
+                end)
+            end
+        end
+        local function setConfigWindow(open)
+            if open then configPanel.Visible = true; configPanel.Position = UDim2.fromScale(0.5, 0.52); tween(ctx, configPanel, 0.23, { GroupTransparency = 0, Position = UDim2.fromScale(0.5, 0.5) }); refreshConfigCards()
+            else tween(ctx, configPanel, 0.18, { GroupTransparency = 1, Position = UDim2.fromScale(0.5, 0.52) }); task.delay(0.19, function() if configPanel.Parent and configPanel.GroupTransparency >= 0.99 then configPanel.Visible = false end end) end
+        end
+        ui.ToggleConfigManager = function(_, open) setConfigWindow(open == nil and not configPanel.Visible or open == true) end
+        cleanup:Add(configButton.Activated:Connect(function() setConfigWindow(not configPanel.Visible) end))
+        cleanup:Add(configClose.Activated:Connect(function() setConfigWindow(false) end))
+        cleanup:Add(configSearch:GetPropertyChangedSignal("Text"):Connect(function() task.delay(0.25, function() if configPanel.Visible and configSearch.Parent then refreshConfigCards() end end) end))
+        cleanup:Add(configFilter.Activated:Connect(function() gameOnly = not gameOnly; configFilter.Text = gameOnly and "Current game" or "All games"; refreshConfigCards() end))
+        cleanup:Add(configSort.Activated:Connect(function() newestFirst = not newestFirst; configSort.Text = newestFirst and "Newest" or "♥ Likes"; refreshConfigCards() end))
+        cleanup:Add(configPublish.Activated:Connect(function()
+            local json, exportError = ctx.Configs:Export()
+            if not json then ui:Notify({ Title = "Save failed", Description = tostring(exportError), Type = "Error" }); return end
+            if #configName.Text < 2 then ui:Notify({ Title = "Name required", Description = "Use at least two characters.", Type = "Error" }); return end
+            local player = game:GetService("Players").LocalPlayer
+            local result, err = ctx._configLibraryRequest("/submit", { title = configName.Text, description = configDescription.Text, suggested_game = tostring(game.PlaceId), place_id = game.PlaceId, author = player and player.DisplayName or "Onrusha User", config_json = json })
+            ui:Notify({ Title = result and "Sent for moderation" or "Publish failed", Description = result and "Your config is pending review." or tostring(err), Type = result and "Success" or "Error" })
+        end))
+        buildSettings(ctx, ui, theme, cleanup, options)
 		ui:SetInterfaceStyle(ctx._settings.InterfaceStyle)
 		ui:SetSeason(ctx._settings.SeasonalUI)
 		if ctx.ApplyStreamerMode then ctx.ApplyStreamerMode(ctx._settings.StreamerMode == true) end
@@ -8110,7 +8316,7 @@ __onrusha_modules["init"] = function()
 
 	local Onrusha = {
 		Name = "Onrusha",
-		Version = "2.5.44",
+		Version = "2.5.48",
         Config = OnrushaConfig,
 	}
 
