@@ -1,0 +1,13 @@
+base: roblox
+name: onrusha
+lua_versions:
+  - luau
+globals:
+  getgenv:
+    args: []
+  game.HttpGet:
+    method: true
+    args:
+      - type: string
+      - type: bool
+        required: false
