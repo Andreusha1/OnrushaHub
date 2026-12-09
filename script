@@ -1,3 +1,7 @@
+-- Onrusha v2.5.48 / Xeno defensive compatibility build.
+-- Optional game ModuleScript loading removed from the UI library.
+-- Note: game-specific require() calls and executor bytecode compilation
+-- are outside this library's control.
 -- Compatibility scheduler for executors with incomplete task libraries.
 -- Keep it local: do not mutate global executor functions.
 local function onrushaScheduler()
@@ -20,9 +24,11 @@ local function onrushaScheduler()
     local scheduler = {}
     scheduler.wait = type(nativeTask.wait) == "function" and nativeTask.wait or waitFallback
 
+    local packArgs = table.pack or function(...) return { n = select("#", ...), ... } end
+    local unpackArgs = table.unpack or unpack
     local function runSafely(callback, args)
         local ok, err = xpcall(function()
-            callback(table.unpack(args, 1, args.n))
+            callback(unpackArgs(args, 1, args.n))
         end, function(message)
             if debug and type(debug.traceback) == "function" then
                 return debug.traceback(tostring(message), 2)
@@ -33,7 +39,7 @@ local function onrushaScheduler()
     end
 
     scheduler.spawn = type(nativeTask.spawn) == "function" and nativeTask.spawn or function(callback, ...)
-        local args = table.pack(...)
+        local args = packArgs(...)
         if legacySpawn then
             return legacySpawn(function() runSafely(callback, args) end)
         end
@@ -44,7 +50,7 @@ local function onrushaScheduler()
     end
 
     scheduler.delay = type(nativeTask.delay) == "function" and nativeTask.delay or function(seconds, callback, ...)
-        local args = table.pack(...)
+        local args = packArgs(...)
         if legacyDelay then
             return legacyDelay(math.max(0, tonumber(seconds) or 0), function()
                 runSafely(callback, args)
@@ -99,7 +105,6 @@ Onrusha v2.5.48 — community Config Library integration
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
---TEXTtest
 local uiEvent = "None"
 local OnrushaConfig = {
     Defaults = {
@@ -2711,11 +2716,11 @@ __onrusha_modules["Core/Window"] = function()
 			end
 			return false
 		end
-		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local leftScroll = make("ScrollingFrame", { Name = "LeftColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(leftScroll, { ScrollBarImageColor3 = "Muted" })
 		local leftPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 5) }, leftScroll)
 		local leftLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, leftScroll)
-		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 6, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
+		local rightScroll = make("ScrollingFrame", { Name = "RightColumn", BackgroundTransparency = 1, BorderSizePixel = 0, Position = UDim2.new(0.5, 5, 0, 0), Size = UDim2.new(0.5, -5, 1, 0), CanvasPosition = Vector2.zero, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.28, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true, Active = true, ClipsDescendants = true, ElasticBehavior = Enum.ElasticBehavior.WhenScrollable }, page)
 		ctx.Theme:Bind(rightScroll, { ScrollBarImageColor3 = "Muted" })
 		local rightPadding = make("UIPadding", { PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 2) }, rightScroll)
 		local rightLayout = make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 8) }, rightScroll)
@@ -2724,19 +2729,16 @@ __onrusha_modules["Core/Window"] = function()
 		local function updateColumnCanvas(scroll, layout, padding)
 			if not scroll or not layout or not scroll.Parent then return end
 			local contentHeight = math.ceil(layout.AbsoluteContentSize.Y)
-			local canvasOffset = scroll.CanvasPosition.Y
-			local scrollTop = scroll.AbsolutePosition.Y
 			for _, child in ipairs(scroll:GetChildren()) do
 				if child:IsA("GuiObject") and child ~= layout and child ~= padding and child.Visible then
-					local bottom = child.AbsolutePosition.Y - scrollTop + canvasOffset + child.AbsoluteSize.Y
-					contentHeight = math.max(contentHeight, math.ceil(bottom))
+					contentHeight = math.max(contentHeight, math.ceil(child.Position.Y.Offset + child.AbsoluteSize.Y))
 				end
 			end
-			local paddingHeight = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
-			local canvasHeight = math.max(0, contentHeight + paddingHeight + 24)
-		local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
-		if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
-		local maxCanvasY = math.max(0, canvasHeight - scroll.AbsoluteSize.Y)
+			local paddingHeight = (padding.PaddingTop.Offset or 0) + (padding.PaddingBottom.Offset or 0)
+			local canvasHeight = math.max(0, contentHeight + paddingHeight + 4)
+			local desiredCanvas = UDim2.fromOffset(0, canvasHeight)
+			if scroll.CanvasSize ~= desiredCanvas then scroll.CanvasSize = desiredCanvas end
+			local maxCanvasY = math.max(0, math.max(canvasHeight, scroll.AbsoluteCanvasSize.Y) - scroll.AbsoluteSize.Y)
 			if scroll.CanvasPosition.Y > maxCanvasY then scroll.CanvasPosition = Vector2.new(0, maxCanvasY) end
 		end
 		local function getSettingsScrollUnderMouse()
@@ -2779,6 +2781,59 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._cleanup:Add(page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refreshColumnCanvases))
 		refreshColumnCanvases()
 		tab._refreshScroll = refreshColumnCanvases
+		local wheelConnection = UserInputService.InputChanged:Connect(function(input)
+			if not page.Visible or ctx._destroyed then return end
+			if input.UserInputType == Enum.UserInputType.MouseMovement then
+				updateParentScrollCapture()
+				return
+			end
+			if input.UserInputType ~= Enum.UserInputType.MouseWheel then return end
+			local mouse = UserInputService:GetMouseLocation()
+			local settingsScroll = getSettingsScrollUnderMouse()
+			if settingsScroll then
+				updateParentScrollCapture()
+				return
+			end
+			updateParentScrollCapture()
+			-- Open popup lists have priority over the page columns beneath them.
+			-- Returning here lets the nested ScrollingFrame handle its own wheel input.
+			local popupScroll
+			for index = #(ctx._popupRecords or {}), 1, -1 do
+				local record = ctx._popupRecords[index]
+				if record.Popup and record.Popup.Visible and isUnderMouse(record.Popup) then
+					for _, descendant in ipairs(record.Popup:GetDescendants()) do
+						if descendant:IsA("ScrollingFrame") and descendant.Visible and descendant.ScrollingEnabled and isUnderMouse(descendant) then
+							popupScroll = descendant
+							break
+						end
+					end
+				end
+				if popupScroll then break end
+			end
+			if popupScroll then
+				local canvasHeight = math.max(popupScroll.AbsoluteCanvasSize.Y, popupScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - popupScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(popupScroll.CanvasPosition.Y - input.Position.Z * 52, 0, maxY)
+				popupScroll.CanvasPosition = Vector2.new(popupScroll.CanvasPosition.X, nextY)
+				return
+			end
+			local targetScroll
+			for _, scroll in ipairs({ leftScroll, rightScroll }) do
+				if scroll.Visible and scroll.ScrollingEnabled then
+					if isUnderMouse(scroll) then
+						targetScroll = scroll
+						break
+					end
+				end
+			end
+			if targetScroll and targetScroll.ScrollingEnabled then
+				local canvasHeight = math.max(targetScroll.AbsoluteCanvasSize.Y, targetScroll.CanvasSize.Y.Offset)
+				local maxY = math.max(0, canvasHeight - targetScroll.AbsoluteSize.Y)
+				local nextY = math.clamp(targetScroll.CanvasPosition.Y - input.Position.Z * 72, 0, maxY)
+				targetScroll.CanvasPosition = Vector2.new(targetScroll.CanvasPosition.X, nextY)
+			end
+		end)
+		ctx._cleanup:Add(wheelConnection)
 		if ctx._oneColumn or ctx._mobile then leftScroll.Size = UDim2.new(1, 0, 1, 0); rightScroll.Visible = false end
 		tab._defaultParent = leftScroll
 
@@ -7010,13 +7065,10 @@ __onrusha_modules["Core/Window"] = function()
         end
         ;(function() -- Config Manager owns its local register scope.
         -- The floating Config Manager is the only configuration interface.
-        local lucideIcons
-        local lucideOK, lucideResult = pcall(function()
-            if type(options.LucideIcons) == "table" then return options.LucideIcons end
-            local module = game:GetService("ReplicatedStorage"):FindFirstChild("Lucide")
-            return module and require(module) or nil
-        end)
-        if lucideOK and type(lucideResult) == "table" then lucideIcons = lucideResult end
+        -- Xeno-compatible: never require game ModuleScripts for optional UI icons.
+        -- The caller can supply a preloaded icon table using options.LucideIcons.
+        -- Otherwise render the built-in vector fallback.
+        local lucideIcons = type(options.LucideIcons) == "table" and options.LucideIcons or nil
         local function addConfigIcon(parent, iconName, position, size)
             if not lucideIcons or type(lucideIcons.GetAsset) ~= "function" then
                 local glyph = make("Frame", { Name = "VectorIcon_" .. iconName, Position = position, Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, ZIndex = parent.ZIndex + 1 }, parent)
@@ -9307,5 +9359,5 @@ __onrusha_modules["init"] = function()
 	return Onrusha
 end
 
--- Public entry point (no demo window or automatic UI creation).
+-- Public library entry point. The consumer creates the window explicitly.
 return __require("init")
