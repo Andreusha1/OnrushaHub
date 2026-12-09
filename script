@@ -378,7 +378,7 @@ __onrusha_modules["Core/ConfigManager"] = function()
 		if not ok then return nil, "Could not encode configuration: " .. tostring(result) end
 		return result
 	end
-	function ConfigManager:_parse(json)
+	function ConfigManager:_parse(json, independent)
 		if type(json) ~= "string" or #json > 1024 * 512 then return nil, "Configuration text is empty or too large" end
 		local ok, decoded = pcall(function() return HttpService:JSONDecode(json) end)
 		if not ok or type(decoded) ~= "table" or type(decoded.Values) ~= "table" then
@@ -420,14 +420,14 @@ __onrusha_modules["Core/ConfigManager"] = function()
             validateValue(decoded, 0)
             for id, saved in pairs(decoded.Values) do
                 local component = self._owner._components[id]
-                if component and component._configurable ~= false and type(component.Get) == "function" then
+                if not independent and component and component._configurable ~= false and type(component.Get) == "function" then
                     local current = component:Get()
                     local nextValue = decodeValue(saved)
                     if nextValue == nil or (current ~= nil and typeof(current) ~= typeof(nextValue)) then error("Incompatible control: " .. id) end
                 end
             end
             for key, saved in pairs(decoded.Settings or {}) do
-                if allowedSettings[key] then
+                if not independent and allowedSettings[key] then
                     local current = self._owner._settings[key]
                     local nextValue = decodeValue(saved)
                     if nextValue == nil or (current ~= nil and typeof(current) ~= typeof(nextValue)) then error("Incompatible appearance setting: " .. key) end
@@ -520,6 +520,777 @@ __onrusha_modules["Core/ConfigManager"] = function()
 	end
 	return ConfigManager
 end
+-- ===== INTERNAL MODULE: Core/ConfigStudio =====
+__onrusha_modules["Core/ConfigStudio"] = function()
+    local Studio = {}
+    Studio.__index = Studio
+    local function finite(value) return type(value) == "number" and value == value and math.abs(value) < math.huge end
+    local function safeName(name) return type(name) == "string" and #name >= 2 and #name <= 48 and name:find("%S") ~= nil end
+    local function copy(http, value)
+        local ok, result = pcall(function() return http:JSONDecode(http:JSONEncode(value)) end)
+        return ok and result or nil
+    end
+    local function fileAPI(environments)
+        local result = {}
+        for _, name in ipairs({ "readfile", "writefile", "isfile", "isfolder", "makefolder", "setclipboard", "toclipboard" }) do
+            for _, env in ipairs(environments) do if typeof(env[name]) == "function" then result[name] = env[name]; break end end
+        end
+        return result
+    end
+    function Studio.new(owner, configs, http, environments, requester)
+        local self = setmetatable({ Owner = owner, Configs = configs, Http = http, Requester = requester or compatibleRequest, Files = fileAPI(environments or {}), Items = {}, Autoload = {}, Preferences = {}, Revision = 0, Storage = "memory", StorageMessage = "Session memory only; export before leaving.", Schemas = {}, Controls = {}, Adapters = {}, Actions = {}, _serial = 0 }, Studio)
+        self:RegisterBuiltins()
+        if self.Files.readfile and self.Files.writefile and self.Files.isfile then
+            local ready = true
+            if self.Files.isfolder then local ok, exists = pcall(self.Files.isfolder, "OnrushaConfigStudio"); ready = ok and exists == true end
+            if not ready and self.Files.makefolder then ready = pcall(self.Files.makefolder, "OnrushaConfigStudio") end
+            if not self.Files.isfolder and self.Files.makefolder then ready = pcall(self.Files.makefolder, "OnrushaConfigStudio") end
+            if ready then self.Storage = "file"; self:Restore() end
+        end
+        return self
+    end
+    function Studio:RegisterControl(kind, contract)
+        if type(kind) ~= "string" or type(contract) ~= "table" or type(contract.Validate) ~= "function" or type(contract.Serialize) ~= "function" or type(contract.Deserialize) ~= "function" then return false, "A trusted control contract needs validation and serialization." end
+        if self.Controls[kind] then return false, "Control type is already registered." end
+        self.Controls[kind] = contract
+        return true
+    end
+    function Studio:RegisterAction(id,callback)
+        if type(id)~="string" or #id>128 or type(callback)~="function" then return false,"Trusted action needs an identifier and callback." end
+        self.Actions[id]=callback;return true
+    end
+    function Studio:InvokeAction(id,itemId)
+        local item=self:Find(itemId)
+        if not item or not self.Actions[id] then return false,"No trusted runtime action is registered." end
+        local doc,failure=self:Validate(item.Draft or item.Json,item.SchemaId)
+        if not doc then return false,failure end
+        local ok,result=pcall(self.Actions[id],copy(self.Http,doc))
+        if not ok or result==false then return false,tostring(result) end
+        return true,result
+    end
+    function Studio:RegisterBuiltins()
+        local validators = {
+            toggle = function(v) return type(v) == "boolean" end,
+            slider = function(v, s) return finite(v) and finite(s.min) and finite(s.max) and finite(s.step) and s.step > 0 and v >= s.min and v <= s.max and math.abs((v - s.min) / s.step - math.floor((v - s.min) / s.step + 0.5)) < 0.000001 end,
+            number = function(v, s) return finite(v) and v >= (s.min or -1e15) and v <= (s.max or 1e15) end,
+            text = function(v, s) return type(v) == "string" and #v <= math.min(4096, s.maxLength or 4096) end,
+            dropdown = function(v, s) return type(s.options) == "table" and table.find(s.options, v) ~= nil end,
+            ["multi-select"] = function(v, s) if type(v) ~= "table" or type(s.options) ~= "table" then return false end; local seen = {}; for _, item in ipairs(v) do if seen[item] or not table.find(s.options, item) then return false end; seen[item] = true end; return true end,
+            color = function(v) return type(v) == "table" and v.__onrushaType == "Color3" and finite(v.R) and finite(v.G) and finite(v.B) and math.min(v.R, v.G, v.B) >= 0 and math.max(v.R, v.G, v.B) <= 1 end,
+            keybind = function(v) return type(v) == "table" and v.__onrushaType == "EnumItem" and v.EnumType == "Enum.KeyCode" and type(v.Name) == "string" and Enum.KeyCode[v.Name] ~= nil end,
+            button = function() return true end, group = function() return true end,
+        }
+        for kind, validate in pairs(validators) do self:RegisterControl(kind, { Validate = validate, Serialize = function(v) return v end, Deserialize = function(v) return v end }) end
+    end
+    function Studio:Flatten(settings)
+        local result={}
+        local function visit(items,depth)
+            if type(items)~="table" or depth>4 then error("Invalid or excessively nested group.") end
+            for _,spec in ipairs(items) do
+                if type(spec)~="table" then error("Invalid setting.") end
+                table.insert(result,spec)
+                if #result>500 then error("Too many settings.") end
+                if spec.type=="group" then visit(spec.children or {},depth+1) end
+            end
+        end
+        local ok,failure=pcall(visit,settings,0)
+        return ok and result or nil,ok and nil or tostring(failure)
+    end
+    function Studio:RegisterSchema(id, schema, adapter)
+        if type(id) ~= "string" or #id > 100 or type(schema) ~= "table" or not finite(schema.schemaVersion) or schema.schemaVersion < 1 or schema.schemaVersion % 1 ~= 0 or type(schema.categories) ~= "table" or #schema.categories > 32 then return false, "Invalid schema contract." end
+        local count, seen = 0, {}
+        for _, category in ipairs(schema.categories) do
+            if type(category.id) ~= "string" or type(category.label) ~= "string" or type(category.settings) ~= "table" then return false, "Invalid category." end
+            local settings,groupFailure=self:Flatten(category.settings)
+            if not settings then return false,groupFailure end
+            for _, spec in ipairs(settings) do
+                count = count + 1
+                if count > 500 or type(spec.id) ~= "string" or #spec.id > 128 or seen[spec.id] or not self.Controls[spec.type] then return false, "Invalid or repeated setting." end
+                seen[spec.id] = true
+                if spec.type == "slider" and (not finite(spec.min) or not finite(spec.max) or not finite(spec.step) or spec.min > spec.max or spec.step <= 0) then return false, "Invalid slider bounds." end
+                if spec.type == "dropdown" or spec.type == "multi-select" then if type(spec.options) ~= "table" or #spec.options > 100 or (spec.type=="dropdown" and #spec.options==0) then return false, "Invalid dropdown options." end end
+            end
+        end
+        self.Schemas[id] = copy(self.Http, schema)
+        if type(adapter) == "function" then self.Adapters[id] = adapter end
+        return true
+    end
+    function Studio:Validate(json, schemaId)
+        local doc, failure = self.Configs:_parse(json, true)
+        if not doc then return nil, failure end
+        if schemaId and schemaId ~= "" then
+            local schema = self.Schemas[schemaId]
+            if not schema then return nil, "Schema is not registered in this runtime." end
+            local specs, bindings = {}, {}
+            for _, category in ipairs(schema.categories) do for _, spec in ipairs(self:Flatten(category.settings) or {}) do specs[spec.id] = spec end end
+            for id, value in pairs(doc.Values) do
+                local spec = specs[id]
+                if not spec or spec.type == "button" or spec.type == "group" then return nil, "Unknown/non-value control: " .. tostring(id) end
+                local contract=self.Controls[spec.type]
+                local decoded,raw=pcall(contract.Deserialize,value,spec)
+                if not decoded then return nil,"Could not deserialize "..id end
+                local ok, valid = pcall(contract.Validate, raw, spec)
+                if not ok or not valid then return nil, "Invalid setting: " .. id end
+                if spec.type == "keybind" and value.Name ~= "Unknown" then if bindings[value.Name] then return nil, "Conflicting key binding: " .. value.Name end; bindings[value.Name] = true end
+            end
+        end
+        return doc
+    end
+    function Studio:Persist()
+        if self.Storage ~= "file" then return false, self.StorageMessage end
+        if self._writing then return false, "A save is already in progress." end
+        self._writing = true
+        local nextRevision = self.Revision + 1
+        local path = "OnrushaConfigStudio/workspace-" .. (nextRevision % 2 == 0 and "a" or "b") .. ".json"
+        local ok, failure = pcall(function()
+            local data = self.Http:JSONEncode({ Version = 1, Revision = nextRevision, Items = self.Items, Autoload = self.Autoload, Preferences = self.Preferences })
+            if #data > 4 * 1024 * 1024 then error("Workspace exceeds 4 MiB; export unused configurations.") end
+            self.Files.writefile(path, data)
+            if self.Files.readfile(path) ~= data then error("File read-back verification failed.") end
+        end)
+        self._writing = false
+        if not ok then self.Storage = "memory"; self.StorageMessage = "Disk write failed; session copy retained. Export before leaving."; return false, self.StorageMessage .. " " .. tostring(failure) end
+        self.Revision = nextRevision; self.StorageMessage = "Saved to verified journal slot; previous slot retained for recovery."
+        return true, self.StorageMessage
+    end
+    function Studio:Restore()
+        local best, failure = nil, nil
+        for _, slot in ipairs({ "a", "b" }) do
+            local path = "OnrushaConfigStudio/workspace-" .. slot .. ".json"
+            local existsOK,exists=pcall(self.Files.isfile,path)
+            local read, text = pcall(self.Files.readfile, path)
+            if not existsOK or (exists and not read) then failure="A journal file could not be read." end
+            if read and type(text) == "string" then
+                local decoded, data = pcall(function() if #text > 4 * 1024 * 1024 then error("Oversized journal") end; return self.Http:JSONDecode(text) end)
+                local valid = decoded and type(data) == "table" and data.Version == 1 and finite(data.Revision) and type(data.Items) == "table" and #data.Items <= 100 and type(data.Autoload) == "table"
+                if valid then
+                    local ids = {}
+                    for _, item in ipairs(data.Items) do
+                        if type(item) ~= "table" or type(item.Id) ~= "string" or ids[item.Id] or not safeName(item.Name) or type(item.Json) ~= "string" or not self.Configs:_parse(item.Json, true) or (item.Draft ~= nil and (type(item.Draft) ~= "string" or #item.Draft > 524288)) then valid = false; break end
+                        ids[item.Id] = true
+                    end
+                end
+                if valid and (not best or data.Revision > best.Revision) then best = data elseif not valid then failure = "A damaged journal slot was ignored." end
+            end
+        end
+        if best then self.Items = best.Items; self.Autoload = best.Autoload; self.Preferences = type(best.Preferences)=="table" and best.Preferences or {}; self.Revision = best.Revision; self.StorageMessage = failure or "Local journal restored."; return true end
+        if failure then self.Storage = "memory"; self.StorageMessage = "Journal recovery failed. Original files retained; export new session data separately."; return false, self.StorageMessage end
+        self.StorageMessage = "File API detected; first save will verify persistence."
+        return false, "No saved workspace yet."
+    end
+    function Studio:Find(id) for _, item in ipairs(self.Items) do if item.Id == id then return item end end; return nil end
+    function Studio:Create(name, json, placeId, schemaId)
+        if not safeName(name) or not finite(placeId) or placeId < 1 or placeId % 1 ~= 0 or #self.Items >= 100 then return nil, "Use a name of 2–48 characters and a positive Place ID (up to 100 local configs)." end
+        local doc, failure = self:Validate(json, schemaId)
+        if not doc then return nil, failure end
+        self._serial = self._serial + 1
+        local ok, guid = pcall(function() return self.Http:GenerateGUID(false) end)
+        local id = ok and tostring(guid):gsub("[^%w-]", "") or tostring(os.clock()):gsub("%W", "") .. "-" .. tostring(self._serial)
+        local item = { Id = id, Name = name, Json = json, PlaceId = placeId, SchemaId = schemaId or "", State = "Saved", Description = "" }
+        table.insert(self.Items, item); self:Persist()
+        return item
+    end
+    function Studio:SetValue(id, settingId, raw)
+        local item=self:Find(id)
+        if not item then return false,"Local configuration not found." end
+        local schema=self.Schemas[item.SchemaId]
+        if not schema then return false,"No schema registered." end
+        local spec
+        for _,category in ipairs(schema.categories) do for _,candidate in ipairs(self:Flatten(category.settings) or {}) do if candidate.id==settingId then spec=candidate end end end
+        if not spec or spec.type=="button" or spec.type=="group" then return false,"Unknown value control." end
+        local contract=self.Controls[spec.type]
+        local checked,valid=pcall(contract.Validate,raw,spec)
+        if not checked or not valid then return false,"Invalid setting value." end
+        local encoded,value=pcall(contract.Serialize,raw,spec)
+        if not encoded then return false,"Setting serialization failed." end
+        local doc,failure=self:Validate(item.Draft or item.Json,item.SchemaId)
+        if not doc then return false,failure end
+        doc.Values[settingId]=value
+        local ok,json=pcall(function() return self.Http:JSONEncode(doc) end)
+        if not ok then return false,"Document serialization failed." end
+        return self:SetDraft(id,json)
+    end
+    function Studio:SetDraft(id, json)
+        local item = self:Find(id)
+        if not item or type(json) ~= "string" or #json > 524288 then return false, "Invalid draft." end
+        item.Draft = json; item.State = "Draft"
+        local doc, failure = self:Validate(json, item.SchemaId)
+        return doc ~= nil, failure
+    end
+    function Studio:Save(id)
+        local item = self:Find(id)
+        if not item then return false, "Local configuration not found." end
+        local json = item.Draft or item.Json
+        local doc, failure = self:Validate(json, item.SchemaId)
+        if not doc then return false, failure end
+        item.Json = json; item.Draft = nil; item.State = "Saved"
+        return self:Persist()
+    end
+    function Studio:Rename(id, name)
+        local item = self:Find(id)
+        if not item or not safeName(name) then return false, "Invalid configuration name." end
+        item.Name = name; return self:Persist()
+    end
+    function Studio:Duplicate(id, name)
+        local item = self:Find(id)
+        if not item then return nil, "Local configuration not found." end
+        return self:Create(name, item.Json, item.PlaceId, item.SchemaId)
+    end
+    function Studio:Delete(id)
+        for index, item in ipairs(self.Items) do if item.Id == id then table.remove(self.Items, index); for place, selected in pairs(self.Autoload) do if selected == id then self.Autoload[place] = nil end end; return self:Persist() end end
+        return false, "Local configuration not found."
+    end
+    function Studio:Export(id)
+        local item = self:Find(id)
+        return item and item.Json or nil, item and nil or "Local configuration not found."
+    end
+    function Studio:Preview(id)
+        local item = self:Find(id)
+        if not item then return nil, "Local configuration not found." end
+        return self.Configs:Preview(item.Json)
+    end
+    function Studio:Apply(id, changes, placeId)
+        local item = self:Find(id)
+        if not item then return false, "Local configuration not found." end
+        if item.PlaceId ~= placeId then return false, "This local config targets a different Place ID." end
+        local doc, failure = self:Validate(item.Json, item.SchemaId)
+        if not doc then return false, failure end
+        if not changes or not self.Configs:MatchesPreview(item.Json, changes) then return false, "Current settings changed. Review the differences again." end
+        if self.Adapters[item.SchemaId] then
+            local ok, applied, errorMessage = pcall(self.Adapters[item.SchemaId], copy(self.Http, doc))
+            if not ok or applied ~= true then return false, tostring(errorMessage or applied or "Adapter did not confirm application.") end
+        else
+            for key in pairs(doc.Values) do if not self.Owner._components[key] then return false, "No compatible control adapter for " .. tostring(key) end end
+            local applied, errorMessage = self.Configs:Import(item.Json, item.Name)
+            if not applied then return false, errorMessage end
+        end
+        item.State = "Applied"; item.LastUsed=os.time(); self:Persist(); return true
+    end
+    function Studio:SetAutoload(placeId, id)
+        local item = id and self:Find(id)
+        if id and (not item or item.PlaceId ~= placeId) then return false, "Autoload must target this game." end
+        self.Autoload[tostring(placeId)] = id
+        return self:Persist()
+    end
+    function Studio:Ready(placeId)
+        local id = self.Autoload[tostring(placeId)]
+        if not id then return false, "No autoload configured." end
+        local preview, failure = self:Preview(id)
+        if not preview then return false, failure end
+        return self:Apply(id, preview, placeId)
+    end
+    function Studio:RemoteGET(path)
+        if type(self.Requester)~="function" then return nil,"HTTP capability unavailable; local JSON editing remains available." end
+        if path:sub(1,17)~="/api/config-games" and path:sub(1,20)~="/api/config-schemas/" then return nil,"Unsupported public endpoint." end
+        local ok,response=pcall(self.Requester,{Url="https://onrusha.fun"..path,Method="GET",Headers={Accept="application/json"}})
+        if not ok or type(response)~="table" then return nil,"Could not reach the game catalog." end
+        local status=tonumber(response.StatusCode or response.Status or response.status_code or 200) or 200
+        if status<200 or status>=300 then return nil,"Game catalog returned HTTP "..tostring(status) end
+        local body=response.Body or response.body
+        if type(body)~="string" or #body>1024*1024 then return nil,"Invalid catalog response." end
+        local decoded,data=pcall(function()return self.Http:JSONDecode(body)end)
+        if not decoded or type(data)~="table" or data.ok~=true then return nil,decoded and tostring(data.error or "Game catalog unavailable.") or "Malformed catalog response." end
+        return data
+    end
+    function Studio:Games()
+        if self._gameCatalog and os.clock()-(self._gameCatalogAt or 0)<300 then return self._gameCatalog end
+        local data,failure=self:RemoteGET("/api/config-games")
+        if not data or type(data.items)~="table" then return nil,failure or "Invalid game catalog." end
+        self._gameCatalog=data.items;self._gameCatalogAt=os.clock();return data.items
+    end
+    function Studio:ResolveGame(kind,id)
+        id=tostring(id or "")
+        if (kind~="place" and kind~="universe") or not id:match("^[1-9]%d*$") or #id>16 then return nil,"Choose Place ID or Universe ID and a positive identifier." end
+        return self:RemoteGET("/api/config-games/resolve?kind="..kind.."&id="..id)
+    end
+    function Studio:RuntimeSchema(placeId)
+        local json, failure = self.Configs:Export()
+        if not json then return nil, failure end
+        local doc, parseError = self.Configs:_parse(json, true)
+        if not doc then return nil, parseError end
+        local categories, indexed = {}, {}
+        local types = { Toggle = "toggle", Slider = "slider", Dropdown = "dropdown", Textbox = "text", TextBox = "text", Input = "text", Keybind = "keybind", Hotkey = "keybind", Bind = "keybind", ColorPicker = "color", Colorpicker = "color" }
+        for id, value in pairs(doc.Values) do
+            local component = self.Owner._components[id]
+            local kind = component and types[component.Type]
+            if not kind then return nil, "Some controls do not expose a compatible schema. JSON mode remains available." end
+            local options = component._options or {}
+            local group = tostring(id):match("^([^/%.]+)") or "general"
+            if not indexed[group] then indexed[group] = { id = group, label = group, settings = {} }; table.insert(categories, indexed[group]) end
+            local spec = { id = id, type = kind, label = component.Name or id, description = component.Description or "", default = value }
+            if kind == "slider" then spec.min = options.Min or 0; spec.max = options.Max or 100; spec.step = options.Step or 1 end
+            if kind == "dropdown" then
+                spec.options = {}
+                for _, option in ipairs(options.Options or {}) do if type(option) ~= "string" then return nil, "Complex dropdown needs a trusted adapter; use JSON mode." end; table.insert(spec.options, option) end
+                if type(value) == "table" then spec.type = "multi-select" end
+            end
+            table.insert(indexed[group].settings, spec)
+        end
+        table.sort(categories, function(a, b) return a.label < b.label end)
+        for _, category in ipairs(categories) do table.sort(category.settings, function(a,b) return a.label < b.label end) end
+        local id = "runtime-" .. tostring(placeId)
+        local schema = { schemaVersion = 1, categories = categories }
+        local valid, errorMessage = self:RegisterSchema(id, schema)
+        if not valid then return nil, errorMessage end
+        return id, schema
+    end
+    function Studio:Clipboard(json)
+        local fn = self.Files.setclipboard or self.Files.toclipboard
+        if not fn then return false, "Clipboard API unavailable; copy the JSON from the editor." end
+        local ok = pcall(fn, json)
+        return ok, ok and "Copied." or "Clipboard write failed; copy from the editor."
+    end
+    return Studio
+end
+
+-- ===== INTERNAL MODULE: Core/ConfigStudioView =====
+__onrusha_modules["Core/ConfigStudioView"] = function()
+    return function(env)
+        local make, theme, cleanup, ui = env.Make, env.Theme, env.Cleanup, env.UI
+        local studio, configPanel = ui.Studio, env.Panel
+        local manager = env.Configs
+        local context=env.Context
+        local pane = make("Frame", { Name = "ConfigStudio", Size = UDim2.fromScale(1,1), Visible = false, BorderSizePixel = 0, ZIndex = 160 }, configPanel)
+        theme:Bind(pane, { BackgroundColor3 = "Background" })
+        local function label(parent, text, x, y, width, height)
+            local obj = make("TextLabel", { BackgroundTransparency = 1, Text = text, Position = UDim2.fromOffset(x,y), Size = UDim2.new(width < 0 and 1 or 0, width, 0,height), TextSize = 11, Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, ZIndex = 163 }, parent)
+            theme:Bind(obj, { TextColor3 = "Text" }); return obj
+        end
+        local function button(parent, text, x, y, width, callback)
+            local obj = make("TextButton", { Text = text, Position = UDim2.fromOffset(x,y), Size = UDim2.fromOffset(width,28), BorderSizePixel = 0, TextSize = 10, Font = Enum.Font.GothamMedium, ZIndex = 164 }, parent)
+            theme:Bind(obj, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); make("UICorner", { CornerRadius = UDim.new(0,5) }, obj)
+            if callback then obj.Activated:Connect(callback) end
+            return obj
+        end
+        local function input(parent, text, x, y, width, height)
+            local obj = make("TextBox", { Text = text or "", ClearTextOnFocus = false, Position = UDim2.fromOffset(x,y), Size = UDim2.new(width < 0 and 1 or 0,width,0,height or 28), TextSize = 11, Font = Enum.Font.Code, TextXAlignment = Enum.TextXAlignment.Left, BorderSizePixel = 0, ZIndex = 164 }, parent)
+            theme:Bind(obj, { BackgroundColor3 = "Card", TextColor3 = "Text", PlaceholderColor3 = "Muted" }); make("UICorner", { CornerRadius = UDim.new(0,5) }, obj)
+            return obj
+        end
+        local function notify(title, message, ok) ui:Notify({ Title = title, Description = tostring(message), Type = ok and "Success" or "Info" }) end
+        local function scroll(parent, x,y,w,h)
+            return make("ScrollingFrame", { Position = UDim2.fromOffset(x,y), Size = UDim2.new(w < 0 and 1 or 0,w,h < 0 and 1 or 0,h), CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3, BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, ZIndex = 162 }, parent)
+        end
+        local function clear(frame) for _, obj in ipairs(frame:GetChildren()) do if obj:IsA("GuiObject") then obj:Destroy() end end end
+        label(pane,"CONFIG STUDIO",16,12,220,24)
+        local state = label(pane,studio.StorageMessage,16,43,-32,34)
+        button(pane,"Discover",360,13,80,function() pane.Visible = false end)
+        button(pane,"Close",448,13,70,function() pane.Visible = false; ui:ToggleConfigManager(false) end)
+        local list = scroll(pane,14,115,142,-324)
+        make("UIListLayout", { Padding = UDim.new(0,5), SortOrder = Enum.SortOrder.LayoutOrder }, list)
+        local localSearch = input(pane,"",14,79,142); localSearch.PlaceholderText = "Local search"
+        local editor = make("Frame", { Position = UDim2.fromOffset(168,79), Size = UDim2.new(1,-184,1,-218), BackgroundTransparency = 1, ZIndex = 162 }, pane)
+        local name = input(editor,"",0,0,-0,28); name.Size = UDim2.new(1,0,0,28); name.PlaceholderText = "Configuration name"
+        local place = input(editor,tostring(game.PlaceId),0,35,170,28); place.PlaceholderText = "Place ID (not Universe)"
+        local source = button(editor,"Current controls",178,35,160,nil)
+        local search = input(editor,"",0,70,-0,28); search.Size = UDim2.new(1,0,0,28); search.PlaceholderText = "Search settings or categories"
+        local json = input(editor,"{\"Version\":1,\"Values\":{}}",0,106,-0,170); json.Size = UDim2.new(1,0,1,-106); json.MultiLine = true; json.TextWrapped = true; json.TextYAlignment = Enum.TextYAlignment.Top
+        local visual = scroll(editor,0,106,-0,-106); visual.Size = UDim2.new(1,0,1,-106); visual.Visible = false
+        make("UIListLayout", { Padding = UDim.new(0,5), SortOrder = Enum.SortOrder.LayoutOrder }, visual)
+        local active, pendingSwitch, changes, syncing, custom = nil,nil,nil,false,false
+        local generation = 0
+        local settingPage,settingsTotal=0,0
+        local recentOnly=false
+        local selectedSchemaId=nil
+        local identifierKind="place"
+        local renderList, renderVisual, open
+        local function setJson(text) syncing = true; json.Text = text; syncing = false end
+        local function refreshState(message)
+            state.Text = (active and active.State .. "  ·  " or "") .. (message or studio.StorageMessage)
+        end
+        local function writeValue(id, value)
+            if not active then return false end
+            local valid,failure=studio:SetValue(active.Id,id,value)
+            if not valid then refreshState(failure); return false end
+            setJson(active.Draft);changes=nil;refreshState("Draft only; Apply is separate.");return true
+        end
+        renderVisual = function()
+            if context._listeningKeybind and context._listeningKeybind._studioCapture then context._listeningKeybind._setListening(false);context._listeningKeybind=nil end
+            clear(visual)
+            local schema = active and studio.Schemas[active.SchemaId]
+            if not schema then label(visual,"No registered schema. JSON mode preserves data without guessing a script adapter.",0,0,-4,60); return end
+            local doc, failure = studio:Validate(json.Text,active.SchemaId)
+            if not doc then label(visual,tostring(failure),0,0,-4,60); return end
+            local query = search.Text:lower()
+            local matched=0
+            for _, category in ipairs(schema.categories) do
+                local heading = label(visual,category.label,0,0,-4,26); heading.LayoutOrder = #visual:GetChildren()
+                for _, spec in ipairs(studio:Flatten(category.settings) or {}) do
+                    if query == "" or (tostring(spec.label or spec.id) .. " " .. category.label):lower():find(query,1,true) then
+                        matched=matched+1
+                        if matched<=settingPage*30 or matched>(settingPage+1)*30 then continue end
+                        local row = make("Frame", { Size = UDim2.new(1,-5,0,74), BackgroundTransparency = 1, LayoutOrder = #visual:GetChildren(), ZIndex = 163 }, visual)
+                        label(row,tostring(spec.label or spec.id),0,0,-4,22)
+                        local value = doc.Values[spec.id]
+                        local contract=studio.Controls[spec.type]
+                        if type(contract.Render)=="function" then
+                            local decoded,raw=pcall(contract.Deserialize,value,spec)
+                            local rendered,dispose=pcall(contract.Render,{Parent=row,Spec=spec,Value=decoded and raw or value,Set=function(nextValue)return writeValue(spec.id,nextValue)end})
+                            if not rendered then label(row,"Custom control failed: "..tostring(dispose),0,28,-4,40)
+                            elseif type(dispose)=="function" then row.Destroying:Connect(dispose)
+                            elseif type(dispose)=="table" and type(dispose.Destroy)=="function" then row.Destroying:Connect(function()dispose:Destroy()end) end
+                        elseif spec.type == "toggle" then
+                            local control; control = button(row,value == true and "Enabled" or "Disabled",0,28,140,function() value = not value; writeValue(spec.id,value); control.Text = value and "Enabled" or "Disabled" end)
+                        elseif spec.type == "dropdown" or spec.type == "multi-select" then
+                            local selected = type(value) == "table" and value or {}
+                            if spec.type == "dropdown" then
+                                local control; control = button(row,tostring(value or "Select"),0,28,210,function() local index = table.find(spec.options,value) or 0; value = spec.options[index % #spec.options + 1]; writeValue(spec.id,value); control.Text = tostring(value) end)
+                            else
+                                row.Size = UDim2.new(1,-5,0,30 + #spec.options * 32)
+                                for index, option in ipairs(spec.options) do
+                                    local control; control = button(row,(table.find(selected,option) and "[x] " or "[ ] ") .. option,0,28+(index-1)*32,250,function() local found = table.find(selected,option); if found then table.remove(selected,found) else table.insert(selected,option) end; writeValue(spec.id,selected); control.Text = (table.find(selected,option) and "[x] " or "[ ] ") .. option end)
+                                end
+                            end
+                        elseif spec.type=="keybind" then
+                            local keyName=type(value)=="table" and value.Name or "Unknown"
+                            local capture=button(row,keyName,0,28,210,nil)
+                            local binding={_controlButton=capture,_studioCapture=true}
+                            binding._setListening=function(listening)if capture.Parent then capture.Text=listening and "Press key / Esc cancels" or keyName end end
+                            function binding:Set(key)
+                                if writeValue(spec.id,{__onrushaType="EnumItem",EnumType="Enum.KeyCode",Name=key.Name}) then keyName=key.Name end
+                                self._setListening(false)
+                            end
+                            capture.Activated:Connect(function()
+                                if context._listeningKeybind and context._listeningKeybind._setListening then context._listeningKeybind._setListening(false) end
+                                context._listeningKeybind=binding;binding._setListening(true)
+                            end)
+                        elseif spec.type=="button" and studio.Actions[spec.id] then
+                            button(row,spec.label or spec.id,0,28,210,function()local ok,message=studio:InvokeAction(spec.id,active.Id);refreshState(ok and "Trusted action completed." or message)end)
+                        elseif spec.type == "button" or spec.type == "group" then
+                            label(row,spec.type=="group" and "Grouped settings follow below." or "No trusted runtime action registered.",0,28,-4,30)
+                        else
+                            local initial = tostring(value or "")
+                            if spec.type == "keybind" then initial = type(value) == "table" and value.Name or "Unknown" end
+                            if spec.type == "color" then value=type(value)=="table" and value or {R=0,G=0,B=0};initial = string.format("#%02X%02X%02X",math.floor(value.R*255+0.5),math.floor(value.G*255+0.5),math.floor(value.B*255+0.5)) end
+                            local control = input(row,initial,0,28,210,28)
+                            control.FocusLost:Connect(function()
+                                local nextValue = control.Text
+                                if spec.type == "number" or spec.type == "slider" then nextValue = tonumber(nextValue) end
+                                if spec.type == "slider" and nextValue then nextValue = math.clamp(spec.min + math.floor((nextValue-spec.min)/spec.step+0.5)*spec.step,spec.min,spec.max) end
+                                if spec.type == "keybind" then nextValue = { __onrushaType = "EnumItem", EnumType = "Enum.KeyCode", Name = control.Text } end
+                                if spec.type == "color" then local hex = control.Text:match("^#(%x%x%x%x%x%x)$"); if not hex then refreshState("Use #RRGGBB for colors."); return end; nextValue = { __onrushaType = "Color3", R = tonumber(hex:sub(1,2),16)/255, G = tonumber(hex:sub(3,4),16)/255, B = tonumber(hex:sub(5,6),16)/255 } end
+                                writeValue(spec.id,nextValue)
+                            end)
+                            if spec.type == "slider" then
+                                button(row,"-",218,28,30,function() value = math.max(spec.min,(tonumber(value) or spec.min)-spec.step); control.Text=tostring(value); writeValue(spec.id,value) end)
+                                button(row,"+",252,28,30,function() value = math.min(spec.max,(tonumber(value) or spec.min)+spec.step); control.Text=tostring(value); writeValue(spec.id,value) end)
+                            end
+                        end
+                    end
+                end
+            end
+            settingsTotal=matched
+        end
+        open = function(item)
+            if active and active.Draft and active.Id ~= item.Id and pendingSwitch ~= item.Id then pendingSwitch=item.Id; refreshState("Unsaved draft retained. Select again to switch without losing it."); return end
+            active = item; settingPage=0; pendingSwitch = nil; changes = nil; name.Text=item.Name; place.Text=tostring(item.PlaceId); setJson(item.Draft or item.Json)
+            if item.Schema and not studio.Schemas[item.SchemaId] then studio:RegisterSchema(item.SchemaId,item.Schema) end
+            renderVisual(); refreshState(); renderList()
+        end
+        renderList = function()
+            clear(list)
+            local count=0
+            local ordered=table.clone(studio.Items)
+            if recentOnly then table.sort(ordered,function(a,b)return (tonumber(a.LastUsed) or 0)>(tonumber(b.LastUsed) or 0)end) end
+            for _, item in ipairs(ordered) do
+                if (not recentOnly or (tonumber(item.LastUsed) or 0)>0) and item.Name:lower():find(localSearch.Text:lower(),1,true) then count=count+1; local b=button(list,item.Name,0,0,136,function() open(item) end); b.LayoutOrder=count; if active==item then theme:Bind(b,{TextColor3="Accent"}) end end
+            end
+            if count==0 then label(list,"No local configs. Create one or import JSON.",0,0,136,65) end
+        end
+        localSearch:GetPropertyChangedSignal("Text"):Connect(renderList)
+        search:GetPropertyChangedSignal("Text"):Connect(function() settingPage=0; renderVisual() end)
+        json:GetPropertyChangedSignal("Text"):Connect(function()
+            if syncing or not active then return end
+            local valid, failure = studio:SetDraft(active.Id,json.Text); changes = nil; refreshState(valid and "Draft validated; not applied." or failure)
+            generation=generation+1; local current=generation
+            task.delay(0.7,function() if current==generation and pane.Parent and active then studio:Persist() end end)
+        end)
+        source.Activated:Connect(function() selectedSchemaId=nil;custom=not custom; source.Text=custom and "Custom game / JSON" or "Current controls" end)
+        local function create()
+            if active and active.Draft and pendingSwitch~="new" then pendingSwitch="new"; refreshState("Unsaved draft retained. Press New again to create another config."); return end
+            if identifierKind=="universe" then refreshState("Resolve this Universe ID to its root Place ID before creating.");return end
+            local schemaId = selectedSchemaId or (not custom and studio:RuntimeSchema(game.PlaceId) or "")
+            local exported = not custom and manager:Export() or json.Text
+            if selectedSchemaId then
+                local values={}
+                for _,category in ipairs(studio.Schemas[selectedSchemaId].categories) do for _,spec in ipairs(studio:Flatten(category.settings) or {}) do if spec.default~=nil and spec.type~="button" and spec.type~="group" then values[spec.id]=spec.default end end end
+                local ok,encoded=pcall(function()return studio.Http:JSONEncode({Version=1,Values=values})end)
+                if not ok then refreshState("Could not serialize schema defaults.");return end
+                exported=encoded
+            end
+            local item, failure = studio:Create(name.Text~="" and name.Text or "New configuration",exported,tonumber(place.Text),schemaId)
+            if not item then refreshState(failure); return end
+            item.Schema=studio.Schemas[schemaId]; studio:Persist(); active=nil; open(item)
+        end
+        button(pane,"Choose game",248,13,105,function()
+            if pane:FindFirstChild("GameWizard") then return end
+            local picker=make("Frame",{Name="GameWizard",Position=UDim2.fromOffset(10,76),Size=UDim2.new(1,-20,1,-88),BorderSizePixel=0,ZIndex=170},pane);theme:Bind(picker,{BackgroundColor3="Background"})
+            local heading=label(picker,"Supported Games / Custom Game",12,8,-24,24);heading.ZIndex=172
+            local query=input(picker,"",12,40,-24,28);query.ZIndex=173;query.PlaceholderText="Search supported games"
+            local gameList=scroll(picker,12,78,-24,-170);gameList.ZIndex=172
+            make("UIListLayout",{Padding=UDim.new(0,5)},gameList)
+            local identifier=input(picker,place.Text,12,0,170,28);identifier.Position=UDim2.new(0,12,1,-80);identifier.ZIndex=173
+            local kind;kind=button(picker,"Place ID",190,0,85,function()identifierKind=identifierKind=="place" and "universe" or "place";kind.Text=identifierKind=="place" and "Place ID" or "Universe ID"end);kind.Position=UDim2.new(0,190,1,-80);kind.ZIndex=173
+            -- Explicitly declare the button before its callback captures it.
+            local resolve;resolve=button(picker,"Resolve ID",284,0,100,function()
+                resolve.Text="Resolving..."
+                local details,failure=studio:ResolveGame(identifierKind,identifier.Text)
+                resolve.Text="Resolve ID"
+                if not picker.Parent then return end
+                if not details then heading.Text=tostring(failure).."; manual input requires a Place ID.";return end
+                identifierKind="place";identifier.Text=tostring(details.place_id);place.Text=identifier.Text;kind.Text="Place ID";heading.Text=tostring(details.name).." / Universe "..tostring(details.universe_id)
+            end);resolve.Position=UDim2.new(0,284,1,-80);resolve.ZIndex=173
+            local useCustom=button(picker,"Use custom Place",12,0,170,function()
+                if identifierKind~="place" then heading.Text="Resolve the Universe ID first; identifiers are not interchangeable.";return end
+                place.Text=identifier.Text;selectedSchemaId=nil;custom=true;source.Text="Custom game / JSON";picker:Destroy()
+            end);useCustom.Position=UDim2.new(0,12,1,-40);useCustom.ZIndex=173
+            local close=button(picker,"Back",190,0,85,function()identifierKind="place";picker:Destroy()end);close.Position=UDim2.new(0,190,1,-40);close.ZIndex=173
+            local games,failure=studio:Games()
+            if not picker.Parent then return end
+            if not games then heading.Text=tostring(failure).." Use a manual Place ID below.";return end
+            local function render()
+                clear(gameList);local count=0
+                for _,release in ipairs(games) do
+                    if (tostring(release.game).." "..tostring(release.title)):lower():find(query.Text:lower(),1,true) then
+                        count=count+1;if count>20 then break end
+                        local choice=button(gameList,tostring(release.game).." / "..(release.has_schema and "Visual schema" or "JSON"),0,0,470,function()
+                            if release.has_schema and type(release.schema_id)=="string" then local schemaData,errorMessage=studio:RemoteGET("/api/config-schemas/"..release.schema_id);if not picker.Parent then return end;if not schemaData then heading.Text=tostring(errorMessage);return end;local ok,message=studio:RegisterSchema(release.schema_id,schemaData.schema);if not ok then heading.Text=tostring(message);return end;selectedSchemaId=release.schema_id;custom=true;source.Text="Registered schema" else selectedSchemaId=nil;custom=true;source.Text="Custom game / JSON" end
+                            identifierKind="place";place.Text=tostring(release.place_id or "");name.Text=tostring(release.title or "New configuration"):sub(1,48);picker:Destroy();refreshState(release.has_schema and "Schema selected. Create a local draft." or "No schema: enter its Place ID and edit JSON.")
+                        end);choice.ZIndex=173
+                    end
+                end
+                if count==0 then local empty=label(gameList,"No matching games. Custom Game remains available.",0,0,-8,50);empty.ZIndex=173 end
+            end
+            query:GetPropertyChangedSignal("Text"):Connect(render);render()
+        end)
+        local recentButton;recentButton=button(pane,"All local copies",14,310,142,function()recentOnly=not recentOnly;recentButton.Text=recentOnly and "Recently applied" or "All local copies";renderList()end)
+        button(pane,"New",14,350,68,create)
+        button(pane,"Import",88,350,68,function()
+            local item,failure=studio:Create(name.Text~="" and name.Text or "Imported config",json.Text,tonumber(place.Text),"")
+            if item then active=nil; open(item) else refreshState(failure) end
+        end)
+        button(pane,"More settings",168,385,120,function() settingPage=settingPage+1; if settingPage*30>=settingsTotal then settingPage=0 end; renderVisual() end)
+        button(pane,"Visual",168,415,65,function() visual.Visible=true; json.Visible=false; renderVisual() end)
+        button(pane,"JSON",240,415,65,function() visual.Visible=false; json.Visible=true end)
+        button(pane,"Save",312,415,65,function()
+            if not active then refreshState("Create or import a config first."); return end
+            if name.Text~=active.Name then local renamed,failure=studio:Rename(active.Id,name.Text); if not renamed and active.Name~=name.Text then refreshState(failure); return end end
+            local ok,message=studio:Save(active.Id); refreshState(message); renderList(); notify(ok and "Saved locally" or "Session copy retained",message,ok)
+        end)
+        button(pane,"Apply",384,415,65,function()
+            if not active then return end
+            if active.Draft then refreshState("Save the validated draft before Apply."); return end
+            if changes and studio.Configs:MatchesPreview(active.Json,changes) then local ok,message=studio:Apply(active.Id,changes,game.PlaceId); changes=nil; notify(ok and "Applied" or "Apply failed",message or "Reviewed settings applied.",ok); refreshState(); return end
+            local preview,failure=studio:Preview(active.Id)
+            if not preview then refreshState(failure); return end
+            changes=preview; clear(visual); visual.Visible=true; json.Visible=false
+            label(visual,"Review every change. Press Apply again to confirm; editing invalidates this preview.",0,0,-4,55)
+            for index,change in ipairs(preview) do local row=label(visual,change.Name .. "\n" .. change.Before .. " -> " .. change.After,0,0,-4,70); row.AutomaticSize=Enum.AutomaticSize.Y; row.LayoutOrder=index end
+            if #preview==0 then label(visual,"No setting changes.",0,0,-4,40) end
+        end)
+        button(pane,"Export",456,415,65,function() if active then setJson(active.Json); json.Visible=true; visual.Visible=false; local ok,message=studio:Clipboard(active.Json); refreshState(message); notify("Export",message,ok) end end)
+        button(pane,"Duplicate",14,385,142,function() if active then local item,failure=studio:Duplicate(active.Id,(active.Name:sub(1,42)) .. " copy"); if item then active=nil; open(item) else refreshState(failure) end end end)
+        button(pane,"Delete",14,420,142,function() if not active then return end; if pendingSwitch~="delete" then pendingSwitch="delete"; refreshState("Press Delete again to remove only this local copy."); return end; studio:Delete(active.Id); active=nil; pendingSwitch=nil; renderList(); refreshState() end)
+        button(pane,"Autoload",168,451,100,function() if not active then return end; local chosen=active.Id; if studio.Autoload[tostring(active.PlaceId)]==chosen then chosen=nil end; local ok,message=studio:SetAutoload(active.PlaceId,chosen); refreshState(message); notify("Autoload",(ok and "Saved. Trusted script calls ui:ConfigReady() after registering its controls." or message),ok) end)
+        button(pane,"Publish via website",276,451,150,function() if not active then return end; if active.Draft then refreshState("Save locally before publishing."); return end; local ok,message=studio:Clipboard(active.Json); notify("Publish on your account",(ok and "JSON copied. " or message .. " ") .. "Open https://onrusha.fun/configs/studio, sign in, import JSON and submit for review.",ok) end)
+        button(pane,"Discard draft",434,451,88,function() if active then if pendingSwitch~="discard" then pendingSwitch="discard"; refreshState("Press Discard again to restore the saved version."); return end; active.Draft=nil; active.State="Saved"; pendingSwitch=nil; setJson(active.Json); changes=nil; studio:Persist(); renderVisual(); refreshState() end end)
+        local function cancelCapture()
+            if context._listeningKeybind and context._listeningKeybind._studioCapture then context._listeningKeybind._setListening(false);context._listeningKeybind=nil end
+        end
+        cleanup:Add(pane:GetPropertyChangedSignal("Visible"):Connect(function() if not pane.Visible then cancelCapture() end end))
+        cleanup:Add(configPanel:GetPropertyChangedSignal("Visible"):Connect(function() if not configPanel.Visible then cancelCapture() end end))
+        cleanup:Add(cancelCapture)
+        local openButton=button(configPanel,"Local / Studio",350,40,130,function() pane.Visible=true; renderList(); refreshState(); if not active then local first=studio.Items[1]; if first then open(first) end end end)
+        openButton.ZIndex=145
+        cleanup:Add(function() generation=generation+1; if active and active.Draft then studio:Persist() end end)
+        return { Open=function() pane.Visible=true; renderList(); refreshState() end, Pane=pane }
+    end
+end
+
+-- ===== INTERNAL MODULE: Core/Motion =====
+__onrusha_modules["Core/Motion"] = function()
+    local Motion = {}
+    Motion.__index = Motion
+    local budgets = { Minimal = 8, Balanced = 32, Cinematic = 64 }
+    function Motion.new(service, settings)
+        return setmetatable({ Service = service, Settings = settings, Active = {}, Count = 0, Quality = "Balanced", Auto = true, Average = 1/60, Slow = 0, Fast = 0, Destroyed = false, Groups = {} }, Motion)
+    end
+    function Motion:SetQuality(quality, automatic)
+        if not budgets[quality] then return false, "Unknown motion quality." end
+        self.Quality = quality; self.Auto = automatic == true; self.Slow = 0; self.Fast = 0
+        if quality == "Minimal" then self:CancelAll() end
+        if self.OnQuality then self.OnQuality(quality) end
+        return true
+    end
+    function Motion:Sample(delta)
+        if not self.Auto or self.Destroyed or type(delta) ~= "number" or delta <= 0 or delta > 1 then return end
+        self.Average = self.Average * 0.96 + delta * 0.04
+        self.Slow = self.Average > 1/32 and self.Slow + delta or math.max(0,self.Slow-delta)
+        self.Fast = self.Average < 1/52 and self.Fast + delta or 0
+        if self.Slow > 3 and self.Quality ~= "Minimal" then self:SetQuality(self.Quality=="Cinematic" and "Balanced" or "Minimal",true)
+        elseif self.Fast > 15 and self.Quality == "Minimal" then self:SetQuality("Balanced",true) end
+    end
+    function Motion:Cancel(object)
+        local record = self.Active[object]
+        if not record then return end
+        self.Active[object] = nil; self.Count = math.max(0,self.Count-1)
+        if record.Connection then record.Connection:Disconnect() end
+        pcall(function() record.Tween:Cancel() end)
+    end
+    function Motion:Play(object,duration,properties,easing)
+        if self.Destroyed or not object then return nil end
+        self:Cancel(object)
+        local settings = self.Settings() or {}
+        if settings.ReducedMotion or settings.AnimationsEnabled == false or self.Quality == "Minimal" or self.Count >= budgets[self.Quality] then
+            for key,value in pairs(properties) do object[key]=value end
+            return nil
+        end
+        local speed = math.max(0.2,tonumber(settings.AnimationSpeed) or 1)
+        local nextTween = self.Service:Create(object,TweenInfo.new(math.max(0,duration)/speed,easing or Enum.EasingStyle.Quart,Enum.EasingDirection.Out),properties)
+        local record = { Tween=nextTween }
+        self.Active[object] = record; self.Count = self.Count+1
+        record.Connection = nextTween.Completed:Connect(function()
+            if record.Connection then record.Connection:Disconnect(); record.Connection=nil end
+            if self.Active[object]==record then self.Active[object]=nil; self.Count=math.max(0,self.Count-1) end
+        end)
+        nextTween:Play(); return nextTween
+    end
+    function Motion:Sequence(steps)
+        local token = { Cancelled=false, Done=false }
+        self.Groups[token]=true
+        function token:Cancel() self.Cancelled=true end
+        task.spawn(function()
+            for _,step in ipairs(steps) do
+                if token.Cancelled or self.Destroyed then break end
+                if type(step.Run)=="function" then local ok,failure=pcall(step.Run,token); if not ok then token.Error=tostring(failure); break end end
+                if step.Object then
+                    local played=self:Play(step.Object,step.Duration or 0.15,step.Properties or {},step.Easing)
+                    if played then
+                        local complete=false
+                        local connection=played.Completed:Connect(function() complete=true end)
+                        local elapsed=0
+                        while not complete and not token.Cancelled and not self.Destroyed and elapsed < (step.Duration or 0.15)*6+1 do elapsed=elapsed+task.wait() end
+                        connection:Disconnect()
+                        if token.Cancelled or self.Destroyed then self:Cancel(step.Object) end
+                    end
+                end
+            end
+            token.Done=true; self.Groups[token]=nil
+        end)
+        return token
+    end
+    function Motion:Parallel(steps)
+        local tokens={}
+        for _,step in ipairs(steps) do table.insert(tokens,self:Sequence({step})) end
+        return { Cancel=function() for _,token in ipairs(tokens) do token:Cancel() end end, Tokens=tokens }
+    end
+    function Motion:CancelAll()
+        for token in pairs(self.Groups) do token:Cancel() end
+        local objects={}; for object in pairs(self.Active) do table.insert(objects,object) end
+        for _,object in ipairs(objects) do self:Cancel(object) end
+    end
+    function Motion:Destroy() self:CancelAll(); self.Destroyed=true; table.clear(self.Groups) end
+    return Motion
+end
+
+-- ===== INTERNAL MODULE: Core/Intro =====
+__onrusha_modules["Core/Intro"] = function()
+    return function(env)
+        local ctx, ui, make, theme = env.Context,env.UI,env.Make,env.Theme
+        if env.Options.LoadingScreen == false or ctx.Motion.Quality=="Minimal" or ctx.Settings.ReducedMotion then env.Finish(); return end
+        local overlay=make("CanvasGroup",{Name="OnrushaLoadingIntro",Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.fromRGB(6,7,9),BackgroundTransparency=0.15,GroupTransparency=1,BorderSizePixel=0,ZIndex=250,Active=true},env.Parent)
+        ctx._introOverlay=overlay; ctx._introCancelled=false
+        local panel=make("Frame",{Name="CinematicBoot",AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.52),Size=UDim2.fromOffset(320,246),BackgroundColor3=theme:Get().Card,BorderSizePixel=0,ZIndex=251},overlay)
+        make("UICorner",{CornerRadius=UDim.new(0,8)},panel)
+        make("UIStroke",{Color=theme:Get().Border,Thickness=1,Transparency=.1},panel)
+        local emblem=make("Frame",{Name="OnrushaEmblem",Position=UDim2.fromOffset(26,24),Size=UDim2.fromOffset(42,42),BackgroundTransparency=1,Rotation=-8,ZIndex=252},panel)
+        for index=1,3 do make("Frame",{Name="BrandLayer"..index,Position=UDim2.fromOffset((index-1)*11,0),Size=UDim2.fromOffset(7,42-(index-1)*9),BackgroundColor3=theme:Get().Accent,BackgroundTransparency=(index-1)*.12,BorderSizePixel=0,ZIndex=253},emblem) end
+        local function text(value,x,y,w,h,size,color)
+            return make("TextLabel",{Text=value,Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=size,TextColor3=color or theme:Get().Text,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=253},panel)
+        end
+        text("ONRUSHA",84,24,210,28,21)
+        text("CONFIG STUDIO / WORKSPACE",84,54,210,16,9,theme:Get().SecondaryText)
+        local stages=ctx._bootStages or {}
+        local rows={{"Interface",stages.Interface},{"Built-in controls",stages.Controls},{"Configuration core",stages.Configs},{ui.Studio.Storage=="file" and "Local journal available" or "Session memory available",stages.Storage}}
+        for index,row in ipairs(rows) do
+            make("Frame",{Position=UDim2.fromOffset(27,94+(index-1)*27),Size=UDim2.fromOffset(4,4),BackgroundColor3=row[2] and theme:Get().Accent or theme:Get().Warning,BorderSizePixel=0,ZIndex=253},panel)
+            text(row[1],42,86+(index-1)*27,235,20,11,row[2] and theme:Get().SecondaryText or theme:Get().Warning)
+        end
+        local skip=make("TextButton",{Text="Skip reveal",Position=UDim2.fromOffset(205,211),Size=UDim2.fromOffset(90,23),BackgroundTransparency=1,TextSize=10,Font=Enum.Font.GothamMedium,TextColor3=theme:Get().SecondaryText,ZIndex=254},panel)
+        local skipped=false
+        local connection=skip.Activated:Connect(function() skipped=true end)
+        ctx.Motion:Play(overlay,.14,{GroupTransparency=0})
+        ctx.Motion:Play(panel,.24,{Position=UDim2.fromScale(.5,.5)})
+        ctx.Motion:Play(emblem,.3,{Rotation=0})
+        local started=os.clock()
+        local duration=ctx.Motion.Quality=="Cinematic" and .85 or .4
+        while os.clock()-started<duration and not skipped do
+            if ctx._destroyed or ctx._introCancelled or not overlay.Parent then connection:Disconnect(); return end
+            task.wait(.03)
+        end
+        connection:Disconnect()
+        if not ctx._destroyed and not ctx._introCancelled then
+            ctx.Motion:Play(overlay,.14,{GroupTransparency=1})
+            task.wait(.15)
+            if overlay.Parent then overlay:Destroy() end
+            ctx._introOverlay=nil
+            env.Finish()
+        end
+    end
+end
+
+-- ===== INTERNAL MODULE: Core/Shadow =====
+__onrusha_modules["Core/Shadow"] = function()
+    local Shadow={}
+    local nativeAvailable=nil
+    local live=0
+    function Shadow.new(ctx)
+        if nativeAvailable~=false then
+            local ok,native=pcall(function() return Instance.new("UIShadow") end)
+            if ok then nativeAvailable=true; if ctx and ctx.Settings and (ctx.Settings.LowPerformance or ctx.Settings.MotionQuality=="Minimal") then native.Enabled=false end; return native end
+            nativeAvailable=false
+        end
+        local values={Enabled=true,Transparency=.5,Color=Color3.new(0,0,0),Offset=UDim2.fromOffset(0,4),Spread=UDim2.fromOffset(3,3),BlurRadius=UDim.new(0,14),Name="LayeredShadow"}
+        local layers,connection={},nil
+        local counted=false
+        local function clear()
+            if connection then connection:Disconnect(); connection=nil end
+            for _,layer in ipairs(layers) do layer:Destroy() end
+            table.clear(layers)
+            if counted then live=math.max(0,live-1); counted=false end
+        end
+        local function redraw()
+            local parent=values.Parent
+            if not parent then return end
+            local settings=ctx and ctx.Settings or {}
+            if #layers==0 and live<32 and settings.MotionQuality~="Minimal" and not settings.LowPerformance then
+                live=live+1; counted=true
+                for _=1,3 do
+                    local layer=Instance.new("Frame");layer.Name=values.Name;layer.BorderSizePixel=0;layer.Active=false;layer.Parent=parent
+                    local round=Instance.new("UICorner");round.CornerRadius=UDim.new(0,8);round.Parent=layer
+                    table.insert(layers,layer)
+                end
+                connection=parent.Destroying:Connect(function() values.Parent=nil;clear() end)
+            end
+            for index,layer in ipairs(layers) do
+                local radius=math.min(24,math.max(0,values.BlurRadius.Offset))*(4-index)/6
+                local sx,sy=values.Spread.X.Offset,values.Spread.Y.Offset
+                layer.Position=UDim2.new(0,values.Offset.X.Offset-sx-radius,0,values.Offset.Y.Offset-sy-radius)
+                layer.Size=UDim2.new(1,2*(sx+radius),1,2*(sy+radius))
+                layer.BackgroundColor3=values.Color
+                layer.BackgroundTransparency=math.clamp(values.Transparency+(4-index)*.14,0,1)
+                layer.Visible=values.Enabled~=false and not settings.LowPerformance and settings.MotionQuality~="Minimal"
+                layer.ZIndex=math.max(0,parent.ZIndex-1)
+            end
+        end
+        return setmetatable({}, {
+            __index=function(_,key) if key=="Destroy" then return function() values.Parent=nil;clear() end end;return values[key] end,
+            __newindex=function(_,key,value) if key=="Parent" and value~=values.Parent then clear() end;values[key]=value;redraw() end,
+        })
+    end
+    return Shadow
+end
+
 -- ===== INTERNAL MODULE: Core/EffectsManager =====
 __onrusha_modules["Core/EffectsManager"] = function()
 	local TweenService = game:GetService("TweenService")
@@ -1044,6 +1815,7 @@ __onrusha_modules["Core/ThemeManager"] = function()
 		Rose = palette({31,20,29}, {22,14,21}, {45,29,41}, {246,151,196}, {78,49,71}, {59,38,54}, {255,244,251}, {211,174,199}, {145,108,134}, {123,222,177}, {255,204,129}, {255,128,161}),
 		Amber = palette({27,22,14}, {18,14,9}, {40,32,20}, {255,194,91}, {76,60,35}, {57,45,26}, {255,249,235}, {205,186,148}, {139,120,83}, {148,223,132}, {255,207,93}, {255,123,113}),
 		Light = palette({244,247,252}, {233,238,246}, {255,255,255}, {51,112,199}, {207,216,230}, {225,233,245}, {29,40,56}, {79,96,120}, {126,141,161}, {27,151,100}, {174,116,25}, {198,57,77}),
+		Studio = palette({15,16,18}, {10,11,13}, {24,25,28}, {224,190,130}, {47,49,54}, {32,34,38}, {241,242,244}, {161,164,172}, {101,105,114}, {122,200,155}, {232,190,110}, {232,124,130}),
 		Minimal = palette({17,18,21}, {12,13,16}, {24,26,30}, {216,223,234}, {48,51,59}, {34,37,43}, {245,247,250}, {166,173,184}, {101,109,122}, {118,220,167}, {248,198,108}, {255,105,124}),
 		["Black & White"] = palette({7,7,8}, {11,11,12}, {20,20,21}, {255,255,255}, {63,63,65}, {36,36,38}, {250,250,250}, {183,183,185}, {123,123,126}, {228,228,228}, {180,180,180}, {255,255,255}),
 		Aurora = palette({13,24,30}, {8,16,22}, {21,37,44}, {111,226,208}, {39,70,76}, {30,53,61}, {236,250,247}, {159,200,195}, {94,139,136}, {106,232,179}, {246,215,130}, {255,128,150}),
@@ -1813,6 +2585,7 @@ __onrusha_modules["Core/Window"] = function()
 		return label
 	end
 	local function tween(ctx, object, duration, properties)
+        if ctx.Motion then return ctx.Motion:Play(object,duration,properties) end
 		if not ctx.Settings.AnimationsEnabled or ctx.Settings.ReducedMotion then
 			for key, value in pairs(properties) do object[key] = value end
 			return nil
@@ -2276,7 +3049,7 @@ __onrusha_modules["Core/Window"] = function()
 			end
 		end)
 		appearance:DropdownCreate({ Id = "system.seasonal-ui", Name = "Seasonal interface", Description = "Restyle the complete interface with a seasonal palette, accent colors and matching decorations.", Options = { "None", "Spring", "Summer", "Autumn", "Winter", "Halloween" }, Default = ctx._settings.SeasonalUI }):OnChanged(function(value) ui:SetSeason(value) end)
-		appearance:ToggleCreate({ Id = "system.ui-shadow", Name = "UI shadow", Description = "Use Roblox's native UIShadow component behind the main window. Enabled by default; set UIShadow = false or UIShadowEnabled = false in Onrusha.Create to disable it.", Default = ctx._settings.UIShadowEnabled }):OnChanged(function(value) ui:SetUIShadow(value) end)
+		appearance:ToggleCreate({ Id = "system.ui-shadow", Name = "UI shadow", Description = "A subtle window shadow with capability detection and a lightweight fallback. Disable it for a simpler workspace.", Default = ctx._settings.UIShadowEnabled }):OnChanged(function(value) ui:SetUIShadow(value) end)
 		appearance:ToggleCreate({ Id = "system.sounds-enabled", Name = "Interface sounds", Description = "Enable or mute Onrusha hover, click and toggle sounds.", Default = not ctx._settings.MuteSounds }):OnChanged(function(value) ctx._settings.MuteSounds = not value end)
 		appearance:SliderCreate({ Id = "system.sound-master-volume", Name = "Sound volume", Min = 0, Max = 100, Step = 5, Default = ctx._settings.SoundVolume, Suffix = "%" }):OnChanged(function(value) ctx._settings.SoundVolume = value end)
 		appearance:SliderCreate({ Id = "system.sound-hover-volume", Name = "Hover volume", Min = 0, Max = 100, Step = 5, Default = ctx._settings.HoverVolume, Suffix = "%" }):OnChanged(function(value) ctx._settings.HoverVolume = value end)
@@ -2287,6 +3060,17 @@ __onrusha_modules["Core/Window"] = function()
 		appearance:SliderCreate({ Id = "system.animation-speed", Name = "Animation speed", Min = 0.2, Max = 2.5, Step = 0.1, Default = 1, Suffix = "x" }):OnChanged(function(value) ctx._settings.AnimationSpeed = value end)
 		local function updateCustomColor(key, value)
 			local palette = table.clone(theme:Get("Custom"))
+            if key=="Accent" or key=="Background" then
+                local function luminance(color)
+                    local function channel(v) return v<=.04045 and v/12.92 or ((v+.055)/1.055)^2.4 end
+                    return .2126*channel(color.R)+.7152*channel(color.G)+.0722*channel(color.B)
+                end
+                local background=key=="Background" and value or palette.Background
+                local accent=key=="Accent" and value or palette.Accent
+                local bg=luminance(background)
+                for _=1,24 do local fg=luminance(accent); if (math.max(bg,fg)+.05)/(math.min(bg,fg)+.05)>=4.5 then break end; accent=accent:Lerp(bg>.5 and Color3.new(0,0,0) or Color3.new(1,1,1),.12) end
+                if key=="Accent" then value=accent else palette.Accent=accent end
+            end
 			palette[key] = value
 			ui:CreateTheme("Custom", palette)
 			local selector = ctx._components["system.theme"]
@@ -2328,6 +3112,8 @@ __onrusha_modules["Core/Window"] = function()
 		end)
 		appearance:SliderCreate({ Id = "system.blur-strength", Name = "Blur strength", Min = 0, Max = 24, Step = 1, Default = ctx._settings.BlurStrength }):OnChanged(function(value) ctx._settings.BlurStrength = value; if ctx._settings.BlurEnabled and not ctx._settings.LowPerformance and ctx._blur and ctx._blur.Parent and ui.IsOpen then tween(ctx, ctx._blur, 0.16, { Size = value }) end end)
 		local behavior = settingsTab:SectionCreate({ Name = "Behavior", Side = "Right" })
+        behavior:DropdownCreate({Id="system.motion-quality",Name="Motion quality",Options={"Minimal","Balanced","Cinematic"},Default=ctx.Motion.Quality}):OnChanged(function(value) ui:SetMotionQuality(value,ctx.Motion.Auto) end)
+        behavior:ToggleCreate({Id="system.motion-auto",Name="Adaptive motion",Description="Uses smoothed frame duration with sustained thresholds; no system RAM estimate.",Default=ctx.Motion.Auto}):OnChanged(function(value) ui:SetMotionQuality(ctx.Motion.Quality,value) end)
 		ctx._menuKeyControl = behavior:KeybindCreate({ Id = "system.menu-key", Name = "Menu hotkey", Description = "Desktop shortcut. Touch devices use the floating Onrusha button.", Default = ctx._toggleKey }):OnChanged(function(value) ui:SetToggleKey(value) end)
 		ctx._menuKeyControl:SetVisible(not ctx._mobile)
 		behavior:ToggleCreate({ Id = "system.compact", Name = "Compact mode", Description = "Collapse the sidebar to single-letter tabs and tighten card spacing.", Default = false }):OnChanged(function(value)
@@ -2520,7 +3306,7 @@ __onrusha_modules["Core/Window"] = function()
 		local hudMenuStroke = make("UIStroke", { Thickness = 1.2, Transparency = 0.18 }, hudMenuButton); ctx.Theme:Bind(hudMenuStroke, { Color = "Accent" })
 		local hudMenuGradient = make("UIGradient", { Rotation = 135 }, hudMenuButton); ctx.Theme:Bind(hudMenuGradient, { Color = function(palette) return ColorSequence.new(palette.Card, palette.Sidebar) end })
 		local hudMenuShadowOk, hudMenuShadow = pcall(function()
-			local item = Instance.new("UIShadow"); item.Name = "HUDMenuButtonShadow"; item.BlurRadius = UDim.new(0, 15); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 4); item.Spread = UDim2.fromOffset(2, 2); item.Transparency = 0.34; item.Parent = hudMenuButton; return item
+			local item = __require("Core/Shadow").new(ctx); item.Name = "HUDMenuButtonShadow"; item.BlurRadius = UDim.new(0, 15); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 4); item.Spread = UDim2.fromOffset(2, 2); item.Transparency = 0.34; item.Parent = hudMenuButton; return item
 		end)
 		local hudTopRow = make("Frame", { Name = "IdentityAndPerformance", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -22, 0, 48), BackgroundTransparency = 1, Active = true, ZIndex = 84 }, hudRoot)
 		make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }, hudTopRow)
@@ -3138,6 +3924,7 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		local fpsFrames, fpsElapsed, hudUpdateElapsed, particleElapsed = 0, 0, 0, 0
 		cleanup:Add(RunService.RenderStepped:Connect(function(delta)
+            if ctx.Motion then ctx.Motion:Sample(delta) end
 			fpsFrames += 1
 			fpsElapsed += delta
 			hudUpdateElapsed += delta
@@ -3234,15 +4021,17 @@ __onrusha_modules["Core/Window"] = function()
 		local playerGui = game:GetService("CoreGui"):FindFirstChild("RobloxGui")
 		assert(playerGui, "[Onrusha] CoreGui.RobloxGui unavailable")
 		local cleanup = Cleanup.new()
-		local theme = ThemeManager.new(options.Theme or "Minimal")
+		local theme = ThemeManager.new(options.Theme or "Studio")
 		local ctx = {
 			Cleanup = Cleanup, Theme = theme, _cleanup = cleanup, _activeTweens = {}, _components = {}, _tabs = {}, _tabByName = {}, _tabCounter = 0,
-			_componentCount = 0, _destroyed = false, _activeTab = nil, _settings = { AnimationsEnabled = true, AnimationSpeed = 1, ReducedMotion = false, CompactMode = false, ShowDescriptions = true, RememberLastTab = true, BlurEnabled = options.Blur == true, BlurStrength = math.clamp(tonumber(options.BlurStrength) or 10, 0, 24), WindowParticles = options.WindowParticles ~= false, WindowParticleStyle = options.WindowParticleStyle or "Orbs", WindowParticleSize = math.clamp(tonumber(options.WindowParticleSize) or 5, 2, 10), WindowParticleSpread = math.clamp(tonumber(options.WindowParticleSpread) or 36, 12, 100), WindowParticleLifetime = math.clamp(tonumber(options.WindowParticleLifetime) or 1, 0.4, 2), WindowParticleGlow = options.WindowParticleGlow ~= false, WindowParticleTrails = options.WindowParticleTrails == true, DragEffectEnabled = false, DragOutlineEnabled = options.DragOutlineEnabled ~= false, DragMode = tostring(options.DragMode or OnrushaConfig.Defaults.DragMode or "Teleport Outline"), DragEffectStyle = tostring(options.DragEffectStyle or "Soft Glow"), DragEffectIntensity = math.clamp(math.floor(tonumber(options.DragEffectIntensity) or 2), 1, 4), DragEffectSize = math.clamp(tonumber(options.DragEffectSize) or 24, 8, 48), DragEffectLifetime = math.clamp(tonumber(options.DragEffectLifetime) or 0.42, 0.15, 0.9), DragEffectGlow = options.DragEffectGlow ~= false, DragEffectTrails = options.DragEffectTrails ~= false, DragEffectColor = typeof(options.DragEffectColor) == "Color3" and options.DragEffectColor or nil, LowPerformance = false, HUDEnabled = options.HUDEnabled ~= false, HUDScale = math.clamp(tonumber(options.HUDScale) or 1, 0.7, 1.25), HUDDock = tostring(options.HUDDock or "TopCenter"), HUDParticlesEnabled = options.HUDParticlesEnabled ~= false, HUDActiveFunctionsEnabled = options.HUDActiveFunctionsEnabled ~= false, HUDActivePosition = typeof(options.HUDActivePosition) == "UDim2" and options.HUDActivePosition or UDim2.new(0.5, 0, 0.18, 0), StreamerMode = options.StreamerMode == true, InterfaceStyle = tostring(options.InterfaceStyle or "Rounded"), NavigationMode = tostring(options.NavigationMode or "Sidebar"), NavigationPosition = tostring(options.NavigationPosition or "Left"), NavigationDisplay = tostring(options.NavigationDisplay or "IconText"), NavigationAlignment = tostring(options.NavigationAlignment or "Start"), MulticolorTabAccents = options.MulticolorTabAccents ~= false, SeasonalUI = tostring(options.SeasonalUI or OnrushaConfig.Defaults.SeasonalUI or "None"), UIShadowEnabled = not (options.UIShadowEnabled == false or options.UIShadow == false or OnrushaConfig.Defaults.UIShadow == false), MuteSounds = options.SoundsEnabled == false or options.MuteSounds == true, SoundVolume = math.clamp(tonumber(options.SoundVolume) or 100, 0, 100), HoverVolume = math.clamp(tonumber(options.HoverVolume) or 100, 0, 100), ClickVolume = math.clamp(tonumber(options.ClickVolume) or 100, 0, 100), WindowSize = { X = 960, Y = 605 }, LastTab = nil },
+			_componentCount = 0, _destroyed = false, _activeTab = nil, _settings = { AnimationsEnabled = true, AnimationSpeed = 1, ReducedMotion = false, CompactMode = false, ShowDescriptions = true, RememberLastTab = true, BlurEnabled = options.Blur == true, BlurStrength = math.clamp(tonumber(options.BlurStrength) or 10, 0, 24), WindowParticles = options.WindowParticles ~= false, WindowParticleStyle = options.WindowParticleStyle or "Orbs", WindowParticleSize = math.clamp(tonumber(options.WindowParticleSize) or 5, 2, 10), WindowParticleSpread = math.clamp(tonumber(options.WindowParticleSpread) or 36, 12, 100), WindowParticleLifetime = math.clamp(tonumber(options.WindowParticleLifetime) or 1, 0.4, 2), WindowParticleGlow = options.WindowParticleGlow ~= false, WindowParticleTrails = options.WindowParticleTrails == true, DragEffectEnabled = false, DragOutlineEnabled = options.DragOutlineEnabled ~= false, DragMode = tostring(options.DragMode or OnrushaConfig.Defaults.DragMode or "Teleport Outline"), DragEffectStyle = tostring(options.DragEffectStyle or "Soft Glow"), DragEffectIntensity = math.clamp(math.floor(tonumber(options.DragEffectIntensity) or 2), 1, 4), DragEffectSize = math.clamp(tonumber(options.DragEffectSize) or 24, 8, 48), DragEffectLifetime = math.clamp(tonumber(options.DragEffectLifetime) or 0.42, 0.15, 0.9), DragEffectGlow = options.DragEffectGlow ~= false, DragEffectTrails = options.DragEffectTrails ~= false, DragEffectColor = typeof(options.DragEffectColor) == "Color3" and options.DragEffectColor or nil, LowPerformance = false, HUDEnabled = options.HUDEnabled ~= false, HUDScale = math.clamp(tonumber(options.HUDScale) or 1, 0.7, 1.25), HUDDock = tostring(options.HUDDock or "TopCenter"), HUDParticlesEnabled = options.HUDParticlesEnabled ~= false, HUDActiveFunctionsEnabled = options.HUDActiveFunctionsEnabled ~= false, HUDActivePosition = typeof(options.HUDActivePosition) == "UDim2" and options.HUDActivePosition or UDim2.new(0.5, 0, 0.18, 0), StreamerMode = options.StreamerMode == true, InterfaceStyle = tostring(options.InterfaceStyle or "Minimal"), NavigationMode = tostring(options.NavigationMode or "Sidebar"), NavigationPosition = tostring(options.NavigationPosition or "Left"), NavigationDisplay = tostring(options.NavigationDisplay or "IconText"), NavigationAlignment = tostring(options.NavigationAlignment or "Start"), MulticolorTabAccents = options.MulticolorTabAccents == true, SeasonalUI = tostring(options.SeasonalUI or OnrushaConfig.Defaults.SeasonalUI or "None"), UIShadowEnabled = not (options.UIShadowEnabled == false or options.UIShadow == false or OnrushaConfig.Defaults.UIShadow == false), MuteSounds = options.SoundsEnabled == false or options.MuteSounds == true, SoundVolume = math.clamp(tonumber(options.SoundVolume) or 100, 0, 100), HoverVolume = math.clamp(tonumber(options.HoverVolume) or 100, 0, 100), ClickVolume = math.clamp(tonumber(options.ClickVolume) or 100, 0, 100), WindowSize = { X = 960, Y = 605 }, LastTab = nil },
 			_searchQuery = "", _scale = math.clamp(tonumber(options.Scale) or 0.96, 0.65, 1.02), _toggleKey = options.ToggleKey or Enum.KeyCode.RightShift,
 			_textInputFocused = false, _listeningKeybind = nil, _keybinds = {}, _options = options, _draggable = options.Draggable ~= false, _sessionStartedAt = os.clock(), _keyExpiresAt = nil,
 		}
 
 		ctx.Settings = ctx._settings
+        ctx.Settings.MotionQuality=options.MotionQuality or "Balanced"
+        ctx._bootStages={Interface=true,Controls=false,Configs=false,Storage=false}
 		__W.validInterfaceStyles = { Classic = true, Rounded = true, Glass = true, Neon = true, Minimal = true, Cards = true }
 		if not __W.validInterfaceStyles[ctx._settings.InterfaceStyle] then ctx._settings.InterfaceStyle = "Rounded" end
 		if typeof(options.WindowSize) == "Vector2" then
@@ -3271,7 +4060,7 @@ __onrusha_modules["Core/Window"] = function()
 		__W.glassFrameArtwork = make("ImageLabel", { Name = "GlassFrameArtwork", Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "rbxassetid://78039935148084", ImageTransparency = 0.82, ScaleType = Enum.ScaleType.Stretch, Visible = false, ZIndex = 2 }, window)
 		__W.shadow = nil
 		local shadowOk, shadowObject = pcall(function()
-			local nativeShadow = Instance.new("UIShadow")
+			local nativeShadow = __require("Core/Shadow").new(ctx)
 			nativeShadow.Name = "UIShadow"
 			nativeShadow.BlurRadius = UDim.new(0, 24)
 			nativeShadow.Color = Color3.fromRGB(0, 0, 0)
@@ -3847,7 +4636,7 @@ __onrusha_modules["Core/Window"] = function()
 		corner(__W.mobileOpenButton, 12)
 		__W.mobileOpenStroke = make("UIStroke", { Thickness = 1.4, Transparency = 0.18 }, __W.mobileOpenButton); ctx.Theme:Bind(__W.mobileOpenStroke, { Color = "Accent" })
 		local mobileOpenShadowOk, mobileOpenShadow = pcall(function()
-			local item = Instance.new("UIShadow"); item.Name = "MobileOpenShadow"; item.BlurRadius = UDim.new(0, 14); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 4); item.Spread = UDim2.fromOffset(2, 2); item.Transparency = 0.38; item.Parent = __W.mobileOpenButton; return item
+			local item = __require("Core/Shadow").new(ctx); item.Name = "MobileOpenShadow"; item.BlurRadius = UDim.new(0, 14); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 4); item.Spread = UDim2.fromOffset(2, 2); item.Transparency = 0.38; item.Parent = __W.mobileOpenButton; return item
 		end)
 		__W.mobileOpenScale = make("UIScale", { Scale = 1 }, __W.mobileOpenButton)
 		local mobileButtonDragInput, mobileButtonDragStart, mobileButtonStartPosition, mobileButtonMoved = nil, nil, nil, false
@@ -4225,6 +5014,8 @@ __onrusha_modules["Core/Window"] = function()
 			if first == ui then value = second else value = first end
 			if ctx._destroyed then return ui end
 			value = value == true
+            if not value and ctx._introOverlay then ctx._introCancelled=true; ctx._introOverlay:Destroy(); ctx._introOverlay=nil end
+            if not value and ctx.Motion then ctx.Motion:CancelAll() end
 			if value and ctx._keyGateEnabled and not ctx._keyUnlocked then return ui end
 			if ui.IsOpen == value then return ui end
 			if not value and ctx.CloseCommandDeck then ctx.CloseCommandDeck(true) end
@@ -5083,7 +5874,7 @@ __onrusha_modules["Core/Window"] = function()
 			local panelTopGlow = make("Frame", { Name = "PanelTopGlow", Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -32, 0, 2), BorderSizePixel = 0, ZIndex = 85 }, panel); ctx.Theme:Bind(panelTopGlow, { BackgroundColor3 = "Accent" }); corner(panelTopGlow, 2)
 			local panelTopGlowGradient = make("UIGradient", { Rotation = 0, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.02), NumberSequenceKeypoint.new(1, 1) }) }, panelTopGlow)
 			local previewShadowOk, previewShadow = pcall(function()
-				local item = Instance.new("UIShadow"); item.Name = "PreviewShadow"; item.BlurRadius = UDim.new(0, 22); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 7); item.Spread = UDim2.fromOffset(5, 5); item.Transparency = 0.38; item.Parent = panel; return item
+				local item = __require("Core/Shadow").new(ctx); item.Name = "PreviewShadow"; item.BlurRadius = UDim.new(0, 22); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 7); item.Spread = UDim2.fromOffset(5, 5); item.Transparency = 0.38; item.Parent = panel; return item
 			end)
 			local header = make("Frame", { Name = "DragHeader", Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 0, BorderSizePixel = 0, Active = true, ZIndex = 81 }, panel)
 			ctx.Theme:Bind(header, { BackgroundColor3 = "Sidebar" }); corner(header, 18)
@@ -5724,6 +6515,47 @@ __onrusha_modules["Core/Window"] = function()
 		ui.IsOpen = false
 		window.Visible = false
 		ctx.Configs = ConfigManager.new(ui)
+        ctx.Motion = __require("Core/Motion").new(TweenService,function() return ctx.Settings end)
+        ctx.Motion.OnQuality = function(quality)
+            ctx._settings.MotionQuality=quality
+            if quality=="Minimal" then
+                if not ctx._motionMinimal then ctx._beforeMotionLowPerformance=ctx._settings.LowPerformance;ctx._motionMinimal=true end
+                ctx._settings.LowPerformance=true
+            elseif ctx._motionMinimal then ctx._settings.LowPerformance=ctx._beforeMotionLowPerformance==true;ctx._motionMinimal=false end
+            if ctx.Effects and quality == "Minimal" then ctx.Effects:SetEnabled(false) end
+            if quality=="Minimal" and ctx.StopWindowParticles then ctx.StopWindowParticles() end
+            if ctx.WindowShadow then ctx.WindowShadow.Enabled=quality~="Minimal" and ctx._settings.UIShadowEnabled~=false end
+            ctx._settings.MotionQuality=quality
+        end
+        function ui:SetMotionQuality(quality,automatic) return ctx.Motion:SetQuality(quality,automatic) end
+        function ui:GetMotionQuality() return ctx.Motion.Quality,ctx.Motion.Auto end
+        ui:SetMotionQuality(options.MotionQuality or "Balanced",options.AdaptiveMotion ~= false)
+        cleanup:Add(function() ctx.Motion:Destroy() end)
+        ui.Studio = __require("Core/ConfigStudio").new(ui, ctx.Configs, game:GetService("HttpService"), executorEnvironments())
+        ;(function()
+            local prefs=ui.Studio.Preferences
+            if type(prefs.ThemePalette)=="table" and options.Theme==nil then
+                local encoded,source=pcall(function() return game:GetService("HttpService"):JSONEncode({Version=1,Values={},ThemePalette=prefs.ThemePalette}) end)
+                if encoded and ctx.Configs:_parse(source,true) then
+                    local palette={};for key,value in pairs(prefs.ThemePalette) do palette[key]=Color3.new(value.R,value.G,value.B) end
+                    ui:CreateTheme("Local preference",palette);ui:SetTheme("Local preference")
+                end
+            end
+            if options.MotionQuality==nil and type(prefs.MotionQuality)=="string" then ui:SetMotionQuality(prefs.MotionQuality,options.AdaptiveMotion~=false) end
+            local preferenceGeneration=0
+            local function savePreferences()
+                if not ui.Studio then return end
+                ui.Studio.Preferences={ThemePalette=ctx.Configs:_snapshot().ThemePalette,MotionQuality=ctx.Motion.Quality}
+                ui.Studio:Persist()
+            end
+            cleanup:Add(theme.Changed.Event:Connect(function()
+                preferenceGeneration=preferenceGeneration+1;local current=preferenceGeneration
+                task.delay(.8,function() if current==preferenceGeneration and not ctx._destroyed then savePreferences() end end)
+            end))
+            cleanup:Add(function() preferenceGeneration=preferenceGeneration+1;savePreferences() end)
+        end)()
+        ctx._bootStages.Configs=true; ctx._bootStages.Storage=true
+        function ui:ConfigReady() return self.Studio:Ready(game.PlaceId) end
 		ctx.RefreshKeybinds = function()
 			table.clear(ctx._keybinds)
 			for _, component in pairs(ctx._components) do if component._triggerKey and component._triggerKey ~= Enum.KeyCode.Unknown then table.insert(ctx._keybinds, component) end end
@@ -5738,7 +6570,7 @@ __onrusha_modules["Core/Window"] = function()
 		ctx._dragUI.DragPillStroke = make("UIStroke", { Thickness = 0.8, Transparency = 0.56, Color = Color3.fromRGB(255, 255, 255) }, ctx._dragUI.DragPillVisual)
 		ctx._dragUI.DragPillShadow = { Ok = false, Object = nil }
 		ctx._dragUI.DragPillShadow.Ok, ctx._dragUI.DragPillShadow.Object = pcall(function()
-			local item = Instance.new("UIShadow")
+			local item = __require("Core/Shadow").new(ctx)
 			item.Name = "WindowDragPillShadow"
 			item.BlurRadius = UDim.new(0, 12)
 			item.Color = Color3.fromRGB(225, 235, 255)
@@ -6216,6 +7048,7 @@ __onrusha_modules["Core/Window"] = function()
         local configStroke = make("UIStroke", { Thickness = 1, Transparency = 0.1 }, configPanel); theme:Bind(configStroke, { Color = "Border" })
         local configTitle = themedText(configPanel, theme, "CONFIG MANAGER", 17, "Text", true); configTitle.Position = UDim2.fromOffset(20, 12); configTitle.Size = UDim2.new(1, -80, 0, 28); configTitle.ZIndex = 141
         local configStatus = themedText(configPanel, theme, "●  Checking connection", 10, "Muted", true); configStatus.Position = UDim2.fromOffset(21, 40); configStatus.Size = UDim2.new(1, -80, 0, 18); configStatus.ZIndex = 141
+        __require("Core/ConfigStudioView")({ Make=make, Theme=theme, Cleanup=cleanup, UI=ui, Panel=configPanel, Configs=ctx.Configs, Context=ctx })
         local configClose = make("TextButton", { Text = "×", Font = Enum.Font.GothamBold, TextSize = 18, Position = UDim2.new(1, -42, 0, 14), Size = UDim2.fromOffset(28, 28), ZIndex = 142 }, configPanel); theme:Bind(configClose, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(configClose, 8)
         local function configInput(name, hint, y, width, x)
             local box = make("TextBox", { Name = name, Position = UDim2.fromOffset(x or 20, y), Size = UDim2.fromOffset(width or 310, 34), Text = "", PlaceholderText = hint, ClearTextOnFocus = false, Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 142 }, configPanel)
@@ -6290,6 +7123,7 @@ __onrusha_modules["Core/Window"] = function()
             diffConfirm.Text = "Confirm Load"
         end))
         local gameOnly, newestFirst, catalogPage, refreshGeneration = true, false, 1, 0
+        local cloudCopies = {}
         local previousPage = make("TextButton", { Text = "Prev", Position = UDim2.fromOffset(338, 39), Size = UDim2.fromOffset(54, 22), Font = Enum.Font.GothamMedium, TextSize = 10, ZIndex = 142 }, configPanel)
         local nextPage = make("TextButton", { Text = "Next", Position = UDim2.fromOffset(398, 39), Size = UDim2.fromOffset(54, 22), Font = Enum.Font.GothamMedium, TextSize = 10, ZIndex = 142 }, configPanel)
         for _, button in ipairs({ previousPage, nextPage }) do theme:Bind(button, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); corner(button, 6) end
@@ -6319,9 +7153,14 @@ __onrusha_modules["Core/Window"] = function()
             end
             for _, item in ipairs(items) do
                 local card = make("Frame", { Name = "Config_" .. tostring(item.id), Size = UDim2.new(1, -8, 0, 86), ZIndex = 142 }, configList); theme:Bind(card, { BackgroundColor3 = "Background" }); corner(card, 10)
-                local title = themedText(card, theme, tostring(item.title or "Untitled"), 13, "Text", true); title.Position = UDim2.fromOffset(12, 6); title.Size = UDim2.new(1, -190, 0, 24); title.ZIndex = 143
-                local meta = themedText(card, theme, "by " .. tostring(item.author or "Unknown") .. "  ·  " .. tostring(item.created_at or ""):sub(1, 10), 10, "Muted", false); meta.Position = UDim2.fromOffset(12, 31); meta.Size = UDim2.new(1, -180, 0, 20); meta.ZIndex = 143
-                local gameLabel = themedText(card, theme, tostring(item.game or "All games"), 10, "SecondaryText", false); gameLabel.Position = UDim2.fromOffset(12, 58); gameLabel.Size = UDim2.new(1, -180, 0, 19); gameLabel.ZIndex = 143
+                local initials=themedText(card,theme,tostring(item.game or "Game"):sub(1,2):upper(),13,"Accent",true);initials.Position=UDim2.fromOffset(12,12);initials.Size=UDim2.fromOffset(38,40);initials.ZIndex=143
+                local universe=tonumber(item.universe_id)
+                if universe and universe>0 then
+                    make("ImageLabel",{Name="GameCover",Position=UDim2.fromOffset(10,12),Size=UDim2.fromOffset(44,44),BackgroundTransparency=1,Image="rbxthumb://type=GameIcon&id="..tostring(universe).."&w=150&h=150",ZIndex=143},card)
+                end
+                local title = themedText(card, theme, tostring(item.title or "Untitled"), 13, "Text", true); title.Position = UDim2.fromOffset(64, 6); title.Size = UDim2.new(1, -242, 0, 24); title.ZIndex = 143
+                local meta = themedText(card, theme, "by " .. tostring(item.author or "Unknown") .. "  ·  " .. tostring(item.created_at or ""):sub(1, 10), 10, "Muted", false); meta.Position = UDim2.fromOffset(64, 31); meta.Size = UDim2.new(1, -232, 0, 20); meta.ZIndex = 143
+                local gameLabel = themedText(card, theme, tostring(item.game or "All games"), 10, "SecondaryText", false); gameLabel.Position = UDim2.fromOffset(64, 58); gameLabel.Size = UDim2.new(1, -232, 0, 19); gameLabel.ZIndex = 143
                 local like = make("TextButton", { Text = "Like " .. tostring(item.likes or 0), Position = UDim2.new(1, -164, 0, 26), Size = UDim2.fromOffset(74, 34), Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 143 }, card); theme:Bind(like, { BackgroundColor3 = "Hover", TextColor3 = "Accent" }); corner(like, 7)
                 local hasHeartIcon = addConfigIcon(like, "heart", UDim2.fromOffset(8, 10), 14)
                 if hasHeartIcon then like.Text = tostring(item.likes or 0) end
@@ -6343,6 +7182,15 @@ __onrusha_modules["Core/Window"] = function()
                     local details, err = ctx._configLibraryRequest("/details", { id = item.id })
                     loadBusy = false
                     if not details or type(details.config) ~= "table" or type(details.config.config_json) ~= "string" then ui:Notify({ Title = "Preview failed", Description = tostring(err or "Invalid server response"), Type = "Error" }); return end
+                    local copyKey=tostring(item.id)..":"..tostring(details.config.content_hash or "")
+                    local localCopy=cloudCopies[copyKey] and ui.Studio:Find(cloudCopies[copyKey])
+                    if not localCopy then
+                        local copyFailure
+                        localCopy,copyFailure=ui.Studio:Create(tostring(item.title or "Community config"):sub(1,48),details.config.config_json,tonumber(item.place_id) or game.PlaceId,"")
+                        if not localCopy then ui:Notify({Title="Local copy failed",Description=tostring(copyFailure),Type="Error"}); return end
+                        cloudCopies[copyKey]=localCopy.Id
+                    end
+                    if localCopy.PlaceId~=game.PlaceId then ui:Notify({Title="Saved an independent local copy",Description="This config targets another Place ID. Open Local / Studio; a compatible game adapter is required before Apply.",Type="Info"}); return end
                     showDiff(item, details.config.config_json)
                 end)
             end
@@ -6365,19 +7213,21 @@ __onrusha_modules["Core/Window"] = function()
         cleanup:Add(configFilter.Activated:Connect(function() gameOnly = not gameOnly; catalogPage = 1; configFilter.Text = gameOnly and "Current game" or "All games"; refreshConfigCards() end))
         cleanup:Add(configSort.Activated:Connect(function() newestFirst = not newestFirst; catalogPage = 1; configSort.Text = newestFirst and "Newest" or "Likes"; refreshConfigCards() end))
         local publishBusy = false
+        configName.Visible = false; configDescription.Visible = false; configPublishTitle.Text = "PUBLISH THROUGH YOUR ACCOUNT"
+        configPublish.Text = "Copy JSON & publish on website"
         cleanup:Add(configPublish.Activated:Connect(function()
             if publishBusy then return end
-            local json, exportError = ctx.Configs:Export()
-            if not json then ui:Notify({ Title = "Save failed", Description = tostring(exportError), Type = "Error" }); return end
-            if #configName.Text < 2 then ui:Notify({ Title = "Name required", Description = "Use at least two characters.", Type = "Error" }); return end
-            publishBusy = true; configPublish.Text = "Submitting..."
-            local player = game:GetService("Players").LocalPlayer
-            local result, err = ctx._configLibraryRequest("/submit", { title = configName.Text, description = configDescription.Text, suggested_game = tostring(game.PlaceId), place_id = game.PlaceId, author = player and player.DisplayName or "Onrusha User", config_json = json })
-            publishBusy = false; configPublish.Text = "Publish for review"
-            ui:Notify({ Title = result and "Sent for moderation" or "Publish failed", Description = result and "Your config is pending review." or tostring(err), Type = result and "Success" or "Error" })
+            publishBusy = true
+            local json, failure = ctx.Configs:Export()
+            if json then
+                local copied, message = ui.Studio:Clipboard(json)
+                ui:Notify({ Title = "Publish with your Onrusha account", Description = (copied and "JSON copied. " or tostring(message) .. " ") .. "Open https://onrusha.fun/configs/studio and import your settings. Passwords and browser cookies stay on the website.", Type = "Info" })
+            else ui:Notify({ Title = "Export failed", Description = tostring(failure), Type = "Error" }) end
+            publishBusy = false
         end))
         end)()
         buildSettings(ctx, ui, theme, cleanup, options)
+        ctx._bootStages.Controls=true
 		ui:SetInterfaceStyle(ctx._settings.InterfaceStyle)
 		ui:SetSeason(ctx._settings.SeasonalUI)
 		if ctx.ApplyStreamerMode then ctx.ApplyStreamerMode(ctx._settings.StreamerMode == true) end
@@ -6385,93 +7235,11 @@ __onrusha_modules["Core/Window"] = function()
 		if ctx._settings.LastTab and ctx._tabByName[ctx._settings.LastTab] then ctx._tabByName[ctx._settings.LastTab]:Select() end
 		ui:SetScale(ctx._scale)
         ctx.PlayOnrushaLoading = function()
-            if options.LoadingScreen == false then
-                if not ctx._readyBannerPrinted then
-                    ctx._readyBannerPrinted = true
-                    printOnrushaReadyBanner(ui.Version)
-                end
-                if ctx._keyGateEnabled and not ctx._keyUnlocked then ui.IsOpen = false; window.Visible = false else ui:SetOpen(options.Open ~= false) end
-                return
-            end
-
-            local duration = math.clamp(tonumber(options.LoadingDuration) or 1.15, 0.65, 2.2)
-            local accent = theme:Get().Accent
-            local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-            local panelWidth = math.clamp(viewport.X * 0.72, 280, 360)
-            local overlay = make("CanvasGroup", {
-                Name = "OnrushaLoadingIntro", Size = UDim2.fromScale(1, 1),
-                BackgroundColor3 = Color3.fromRGB(5, 7, 11), BackgroundTransparency = 0.32,
-                GroupTransparency = 1, BorderSizePixel = 0, ZIndex = 250, Active = true
-            }, screenGui)
-            local panel = make("Frame", {
-                Name = "IntroPanel", AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(panelWidth, 142),
-                BackgroundColor3 = Color3.fromRGB(22, 25, 32), BackgroundTransparency = 0,
-                BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 251
-            }, overlay)
-            corner(panel, 10)
-            make("UIStroke", { Thickness = 1, Color = Color3.fromRGB(95, 105, 122), Transparency = 0.62 }, panel)
-            local logo = tostring(options.LoadingImage or __W.hubImage or "")
-            if logo ~= "" then
-                make("ImageLabel", {
-                    Name = "LoadingLogo", Position = UDim2.fromOffset(18, 19), Size = UDim2.fromOffset(52, 52),
-                    BackgroundTransparency = 1, Image = logo, ScaleType = Enum.ScaleType.Fit, ZIndex = 253
-                }, panel)
-            end
-            local textX = logo ~= "" and 82 or 20
-            local textWidth = panelWidth - textX - 20
-            make("TextLabel", {
-                Name = "LoadingTitle", Position = UDim2.fromOffset(textX, 23),
-                Size = UDim2.new(0, textWidth, 0, 23), BackgroundTransparency = 1,
-                Text = "ONRUSHA", Font = Enum.Font.GothamBold, TextSize = 17,
-                TextColor3 = Color3.fromRGB(245, 247, 250), TextXAlignment = Enum.TextXAlignment.Left,
-                TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 253
-            }, panel)
-            make("TextLabel", {
-                Name = "LoadingSubtitle", Position = UDim2.fromOffset(textX, 48),
-                Size = UDim2.new(0, textWidth, 0, 17), BackgroundTransparency = 1,
-                Text = "UI FRAMEWORK  •  v" .. tostring(ui.Version), Font = Enum.Font.GothamMedium,
-                TextSize = 9, TextColor3 = Color3.fromRGB(151, 160, 174),
-                TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 253
-            }, panel)
-            local status = make("TextLabel", {
-                Name = "LoadingStatus", Position = UDim2.fromOffset(20, 91),
-                Size = UDim2.new(1, -40, 0, 17), BackgroundTransparency = 1,
-                Text = "Preparing your workspace...", Font = Enum.Font.GothamMedium,
-                TextSize = 10, TextColor3 = Color3.fromRGB(190, 197, 207),
-                TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 253
-            }, panel)
-            local track = make("Frame", {
-                Name = "LoadingTrack", Position = UDim2.new(0, 20, 1, -20),
-                Size = UDim2.new(1, -40, 0, 4), BackgroundColor3 = Color3.fromRGB(54, 60, 72),
-                BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 253
-            }, panel)
-            corner(track, 3)
-            local fill = make("Frame", {
-                Name = "LoadingFill", Size = UDim2.new(0, 0, 1, 0),
-                BackgroundColor3 = accent, BorderSizePixel = 0, ZIndex = 254
-            }, track)
-            corner(fill, 3)
-
-            TweenService:Create(overlay, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
-            TweenService:Create(fill, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = UDim2.new(1, 0, 1, 0) }):Play()
-            local startedAt = os.clock()
-            while os.clock() - startedAt < duration do
-                if not overlay.Parent or ctx._destroyed then return end
-                task.wait(0.04)
-            end
-            if not overlay.Parent or ctx._destroyed then return end
-            status.Text = "Ready"
-            task.wait(0.08)
-            TweenService:Create(overlay, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { GroupTransparency = 1 }):Play()
-            task.wait(0.2)
-            if overlay.Parent then overlay:Destroy() end
-            if ctx._destroyed then return end
-            if not ctx._readyBannerPrinted then
-                ctx._readyBannerPrinted = true
-                printOnrushaReadyBanner(ui.Version)
-            end
-            if ctx._keyGateEnabled and not ctx._keyUnlocked then ui.IsOpen = false; window.Visible = false else ui:SetOpen(options.Open ~= false) end
+            __require("Core/Intro")({ Context=ctx,UI=ui,Make=make,Theme=theme,Parent=screenGui,Options=options,Finish=function()
+                if ctx._destroyed then return end
+                if not ctx._readyBannerPrinted then ctx._readyBannerPrinted=true; printOnrushaReadyBanner(ui.Version) end
+                if ctx._keyGateEnabled and not ctx._keyUnlocked then ui.IsOpen=false; window.Visible=false else ui:SetOpen(options.Open~=false) end
+            end })
         end
         Window._activeUI = ui
         task.spawn(function()
@@ -6542,6 +7310,7 @@ __onrusha_modules["Components/Controls"] = function()
 	end
 
 	local function play(ctx, instance, info, goal)
+        if ctx.Motion then return ctx.Motion:Play(instance,info or 0.16,goal) end
 		if not ctx.Settings.AnimationsEnabled or ctx.Settings.ReducedMotion then
 			for key, value in pairs(goal) do instance[key] = value end
 			return nil
@@ -6658,7 +7427,7 @@ __onrusha_modules["Components/Controls"] = function()
 		corner(card, ctx.Settings.CompactMode and 8 or 12)
 		local cardStroke = stroke(card, ctx)
 		local cardShadowOk, cardShadow = pcall(function()
-			local item = Instance.new("UIShadow"); item.Name = "CardShadow"; item.BlurRadius = UDim.new(0, 11); item.Color = Color3.fromRGB(0, 0, 0); item.Offset = UDim2.fromOffset(0, 3); item.Spread = UDim2.fromOffset(1, 2); item.Transparency = 0.68; item.Parent = card; return item
+			local item = __require("Core/Shadow").new(ctx); item.Name = "CardShadow"; item.BlurRadius = UDim.new(0, 11); item.Color = Color3.fromRGB(0, 0, 0); item.Offset = UDim2.fromOffset(0, 3); item.Spread = UDim2.fromOffset(1, 2); item.Transparency = 0.68; item.Parent = card; return item
 		end)
 		make("UIPadding", { PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, card)
 		make("UIListLayout", { FillDirection = Enum.FillDirection.Vertical, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, card)
@@ -7547,7 +8316,7 @@ __onrusha_modules["Components/Controls"] = function()
 			ctx.Theme:Bind(sliderTrack, { BackgroundColor3 = "Hover" }); sliderTrack.BackgroundTransparency = 0.025; corner(sliderTrack, 9)
 			local trackStroke = make("UIStroke", { Thickness = 0.9, Transparency = 0.5 }, sliderTrack); ctx.Theme:Bind(trackStroke, { Color = "Border" })
 			local trackShadowOk, trackShadow = pcall(function()
-				local item = Instance.new("UIShadow"); item.Name = "SliderTrackShadow"; item.BlurRadius = UDim.new(0, 10); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 2); item.Spread = UDim2.fromOffset(0, 1); item.Transparency = 0.76; item.ShowBehindParent = true; item.Parent = sliderTrack; return item
+				local item = __require("Core/Shadow").new(ctx); item.Name = "SliderTrackShadow"; item.BlurRadius = UDim.new(0, 10); item.Color = Color3.new(0, 0, 0); item.Offset = UDim2.fromOffset(0, 2); item.Spread = UDim2.fromOffset(0, 1); item.Transparency = 0.76; item.ShowBehindParent = true; item.Parent = sliderTrack; return item
 			end)
 			local fill = make("Frame", { Name = "Fill", Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = ctx.Theme:Get().Accent, BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 5 }, sliderTrack)
 			ctx.Theme:Bind(fill, { BackgroundColor3 = "Accent" }); corner(fill, 9)
@@ -7556,7 +8325,7 @@ __onrusha_modules["Components/Controls"] = function()
 			corner(knob, 100)
 			local knobStroke = make("UIStroke", { Thickness = 2, Color = ctx.Theme:Get().Accent, Transparency = 0 }, knob); ctx.Theme:Bind(knobStroke, { Color = "Accent" })
 			local knobShadowOk, knobShadow = pcall(function()
-				local item = Instance.new("UIShadow"); item.Name = "SliderKnobShadow"; item.BlurRadius = UDim.new(0, 13); item.Color = ctx.Theme:Get().Accent; item.Offset = UDim2.fromOffset(0, 1); item.Spread = UDim2.fromOffset(2, 2); item.Transparency = 0.48; item.ShowBehindParent = true; item.Parent = knob; return item
+				local item = __require("Core/Shadow").new(ctx); item.Name = "SliderKnobShadow"; item.BlurRadius = UDim.new(0, 13); item.Color = ctx.Theme:Get().Accent; item.Offset = UDim2.fromOffset(0, 1); item.Spread = UDim2.fromOffset(2, 2); item.Transparency = 0.48; item.ShowBehindParent = true; item.Parent = knob; return item
 			end)
 			local knobScale = make("UIScale", { Scale = 1 }, knob)
 			local dragging, activeInput, changedConnection, endedConnection, smoothConnection = false, nil, nil, nil, nil
@@ -7724,7 +8493,7 @@ __onrusha_modules["Components/Controls"] = function()
 			local popup = make("Frame", { Name = "Options", BackgroundTransparency = 0, BorderSizePixel = 0, Position = UDim2.fromOffset(0, 0), Size = UDim2.fromOffset(popupWidth, 0), AutomaticSize = Enum.AutomaticSize.None, Visible = false, Active = true, ClipsDescendants = true, ZIndex = 10 }, ctx.PageHost)
 			ctx.Theme:Bind(popup, { BackgroundColor3 = "Sidebar" }); corner(popup, 11); stroke(popup, ctx)
 			pcall(function()
-				local popupShadow = Instance.new("UIShadow")
+				local popupShadow = __require("Core/Shadow").new(ctx)
 				popupShadow.Name = "DropdownShadow"
 				popupShadow.BlurRadius = UDim.new(0, 18)
 				popupShadow.Color = Color3.new(0, 0, 0)

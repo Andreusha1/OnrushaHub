@@ -269,7 +269,7 @@ else
 end
 ```
 
-**Note:** Configurations created with `Configs:Create()` are stored in memory for the current UI session. For permanent storage, your script needs its own storage system.
+**Note:** Configurations created with `Configs:Create()` are stored in memory for the current UI session. For verified persistent storage, use the local Config Studio described below. The legacy Configs API remains session-based for compatibility.
 
 ## Themes
 
@@ -394,3 +394,38 @@ end)
 - **Library:** Onrusha UI
 
 **Onrusha UI — Build your interface your way.**
+
+
+## Config Studio
+
+The release entrypoint is **script**. The historical libarly 2.5.48.txt file in this repository is not updated by this release.
+
+Open Config Manager, then Local / Studio. Local editing does not require an Onrusha account. Files use two verified recovery slots when compatible read/write/isfile APIs exist; otherwise the UI reports session-memory storage and offers JSON export. Display names never become filesystem paths.
+
+```lua
+local json, errorMessage = ui.Configs:Export()
+if json then
+    local schemaId = ui.Studio:RuntimeSchema(game.PlaceId) or ""
+    local copy, failure = ui.Studio:Create("My local copy", json, game.PlaceId, schemaId)
+    if copy then
+        local durable, storageMessage = ui.Studio:Save(copy.Id)
+        print(storageMessage) -- false means the session copy exists but persistence failed
+    else
+        warn(failure)
+    end
+end
+```
+
+Register a trusted schema/adapter with ui.Studio:RegisterSchema(id, definition, adapter). Custom control contracts use Validate, Serialize, Deserialize and optional Render. Render receives Parent, Spec, Value and Set, and can return a cleanup function. RegisterAction(id, callback) attaches trusted runtime actions. Published JSON cannot register or execute callbacks.
+
+After the game script has registered all its controls/adapters, call ui:ConfigReady(). Autoload uses this explicit readiness boundary; it never guesses readiness from a timer. Assigning autoload is a separate user action in Studio. Unmodified game scripts that never signal readiness do not silently autoload.
+
+Publish by exporting JSON to https://onrusha.fun/configs/studio and signing in there. Passwords, browser cookies and account tokens are never copied into the executor. Server updates require ownership, CSRF, optimistic revision checks and moderation. Local copies remain independent.
+
+Choose Minimal, Balanced or Cinematic in Settings. Adaptive motion uses smoothed frame duration with sustained thresholds, not a system-RAM estimate. Existing themes and methods remain available; the Studio theme is the new default.
+
+### Offline verification
+
+Run python tests/run_luau_checks.py with LUAU_BIN_DIR pointing to the Luau executables if they are not in tools/luau-0.749. The runner compiles script with -O0 --null and runs the actual extracted modules. Run selene script using the supplied executor-aware standard. No live Roblox/executor validation is claimed by this release.
+
+See the [website integration report and API contract](https://github.com/Andreusha1/key-sytem-4/blob/main/CONFIG_PLATFORM.md) for storage, migrations, moderation, security and known limitations.

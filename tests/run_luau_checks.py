@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / "libarly 2.5.48.txt").is_file() or (parent / "script").is_file())
-library = Path(os.environ.get("ONRUSHA_LIBRARY", str(ROOT / ("libarly 2.5.48.txt" if (ROOT / "libarly 2.5.48.txt").is_file() else "script"))))
+library = Path(os.environ.get("ONRUSHA_LIBRARY", str(ROOT / ("script" if (ROOT / "script").is_file() else "libarly 2.5.48.txt"))))
 source = library.read_text(encoding="utf-8-sig")
 start = source.index('__onrusha_modules["Core/ConfigManager"] = function()')
 end = source.index('-- ===== INTERNAL MODULE: Core/EffectsManager', start)
@@ -16,6 +16,9 @@ subprocess.run([str(binary / ("luau-compile" + ext)), "-O0", "--null", str(libra
 with tempfile.TemporaryDirectory() as directory:
     test = Path(directory) / "config_manager.luau"
     test.write_text(spec.replace("-- PRODUCTION_MODULE", source[start:end]), encoding="utf-8")
+    subprocess.run([str(binary / ("luau" + ext)), str(test)], check=True)
+    studio_spec = (Path(__file__).parent / "config_studio.spec.luau").read_text(encoding="utf-8")
+    test.write_text(studio_spec.replace("-- PRODUCTION_MODULE", source[start:end]), encoding="utf-8")
     subprocess.run([str(binary / ("luau" + ext)), str(test)], check=True)
 assert 'Name = "Config Library"' not in source, "Duplicate configuration tab returned"
 assert 'system.config-import-json' not in source, "Parallel config interface returned"
