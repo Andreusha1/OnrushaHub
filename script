@@ -6577,7 +6577,9 @@ __onrusha_modules["Core/Window"] = function()
                 if not ctx._motionMinimal then ctx._beforeMotionLowPerformance=ctx._settings.LowPerformance;ctx._motionMinimal=true end
                 ctx._settings.LowPerformance=true
             elseif ctx._motionMinimal then ctx._settings.LowPerformance=ctx._beforeMotionLowPerformance==true;ctx._motionMinimal=false end
-            if ctx.Effects and quality == "Minimal" then ctx.Effects:SetEnabled(false) end
+            if ctx.Effects then
+                ctx.Effects:SetReducedMotion(quality == "Minimal" or ctx._settings.ReducedMotion == true or ctx._settings.LowPerformance == true)
+            end
             if quality=="Minimal" and ctx.StopWindowParticles then ctx.StopWindowParticles() end
             if ctx.WindowShadow then ctx.WindowShadow.Enabled=quality~="Minimal" and ctx._settings.UIShadowEnabled~=false end
             ctx._settings.MotionQuality=quality
