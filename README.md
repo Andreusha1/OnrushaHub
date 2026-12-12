@@ -420,7 +420,7 @@ Register a trusted schema/adapter with ui.Studio:RegisterSchema(id, definition, 
 
 After the game script has registered all its controls/adapters, call ui:ConfigReady(). Autoload uses this explicit readiness boundary; it never guesses readiness from a timer. Assigning autoload is a separate user action in Studio. Unmodified game scripts that never signal readiness do not silently autoload.
 
-Publish by exporting JSON to https://onrusha.fun/configs/studio and signing in there. Passwords, browser cookies and account tokens are never copied into the executor. Server updates require ownership, CSRF, optimistic revision checks and moderation. Local copies remain independent.
+Publish by exporting JSON to https://onrusha.fun/configs/studio and signing in there. Passwords, browser cookies and account tokens are never copied into the executor. Server updates require ownership, CSRF, optimistic revision checks and post-moderation. Hidden entries stay hidden. Pending and rejected entries require review. Local copies remain independent.
 
 Choose Minimal, Balanced or Cinematic in Settings. Adaptive motion uses smoothed frame duration with sustained thresholds, not a system-RAM estimate. Existing themes and methods remain available; the Studio theme is the new default.
 
@@ -429,3 +429,19 @@ Choose Minimal, Balanced or Cinematic in Settings. Adaptive motion uses smoothed
 Run python tests/run_luau_checks.py with LUAU_BIN_DIR pointing to the Luau executables if they are not in tools/luau-0.749. The runner compiles script with -O0 --null and runs the actual extracted modules. Run selene script using the supplied executor-aware standard. No live Roblox/executor validation is claimed by this release.
 
 See the [website integration report and API contract](https://github.com/Andreusha1/key-sytem-4/blob/main/CONFIG_PLATFORM.md) for storage, migrations, moderation, security and known limitations.
+
+### Config Studio RC
+
+After registering the last control, a trusted caller can use the binding below. It registers a schema for an explicit list of control IDs and calls ConfigReady once. Choose a new schema ID for incompatible changes. Selecting autoload remains a separate user action.
+
+```lua
+local bound, applied, message = ui:BindConfigRuntime({
+    Id = "presentation-v1",
+    PlaceId = game.PlaceId,
+    Controls = { "mobileBtnScale" },
+})
+```
+
+A successful binding can return false for applied when no autoload is selected. If binding fails the second result is the reason. The offline suite checks two registered presentation sliders, wrong place, changed schema, journal reload and the public readiness bridge. Game scripts are distributed separately.
+
+Core/Motion schedules UI tweens. Core/EffectsManager retains background effects and Core/KeyGate retains its own protected transition. Minimal skips the composition and settles active transitions. Balanced uses two planes and Cinematic uses four. The offline tests cover adaptive thresholds, cancellation, repeat initialization, Skip and destruction. Native rendering, frame rate and device memory remain unverified. Tabs such as Home and Scripts are supplied by the host rather than created by this library.

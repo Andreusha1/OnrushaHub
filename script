@@ -105,7 +105,6 @@ Onrusha v2.5.48 — community Config Library integration
 Built for environments that allow loading this source as a Luau chunk.
 The UI must run on the Roblox client because it uses Players.LocalPlayer.
 ]=]
-local uiEvent = "None"
 local OnrushaConfig = {
     Defaults = {
         SeasonalUI = "None",
@@ -589,13 +588,20 @@ __onrusha_modules["Core/ConfigStudio"] = function()
     end
     function Studio:Flatten(settings)
         local result={}
-        local function visit(items,depth)
+        local function visit(items,depth,parents)
             if type(items)~="table" or depth>4 then error("Invalid or excessively nested group.") end
             for _,spec in ipairs(items) do
                 if type(spec)~="table" then error("Invalid setting.") end
-                table.insert(result,spec)
+                local entry=table.clone(spec)
+                entry._depth=depth
+                entry._parents=parents or {}
+                table.insert(result,entry)
                 if #result>500 then error("Too many settings.") end
-                if spec.type=="group" then visit(spec.children or {},depth+1) end
+                if spec.type=="group" then
+                    local ancestry=table.clone(parents or {})
+                    table.insert(ancestry,spec.id)
+                    visit(spec.children or {},depth+1,ancestry)
+                end
             end
         end
         local ok,failure=pcall(visit,settings,0)
@@ -605,7 +611,7 @@ __onrusha_modules["Core/ConfigStudio"] = function()
         if type(id) ~= "string" or #id > 100 or type(schema) ~= "table" or not finite(schema.schemaVersion) or schema.schemaVersion < 1 or schema.schemaVersion % 1 ~= 0 or type(schema.categories) ~= "table" or #schema.categories > 32 then return false, "Invalid schema contract." end
         local count, seen = 0, {}
         for _, category in ipairs(schema.categories) do
-            if type(category.id) ~= "string" or type(category.label) ~= "string" or type(category.settings) ~= "table" then return false, "Invalid category." end
+            if type(category) ~= "table" or type(category.id) ~= "string" or type(category.label) ~= "string" or type(category.settings) ~= "table" then return false, "Invalid category." end
             local settings,groupFailure=self:Flatten(category.settings)
             if not settings then return false,groupFailure end
             for _, spec in ipairs(settings) do
@@ -671,7 +677,7 @@ __onrusha_modules["Core/ConfigStudio"] = function()
                 if valid then
                     local ids = {}
                     for _, item in ipairs(data.Items) do
-                        if type(item) ~= "table" or type(item.Id) ~= "string" or ids[item.Id] or not safeName(item.Name) or type(item.Json) ~= "string" or not self.Configs:_parse(item.Json, true) or (item.Draft ~= nil and (type(item.Draft) ~= "string" or #item.Draft > 524288)) then valid = false; break end
+                        if type(item) ~= "table" or type(item.Id) ~= "string" or ids[item.Id] or not safeName(item.Name) or type(item.Json) ~= "string" or not finite(item.PlaceId) or item.PlaceId<1 or item.PlaceId%1~=0 or type(item.SchemaId)~="string" or #item.SchemaId>100 or not self.Configs:_parse(item.Json, true) or (item.Draft ~= nil and (type(item.Draft) ~= "string" or #item.Draft > 524288)) then valid = false; break end
                         ids[item.Id] = true
                     end
                 end
@@ -747,7 +753,8 @@ __onrusha_modules["Core/ConfigStudio"] = function()
     end
     function Studio:Export(id)
         local item = self:Find(id)
-        return item and item.Json or nil, item and nil or "Local configuration not found."
+        if not item then return nil, "Local configuration not found." end
+        return item.Json
     end
     function Studio:Preview(id)
         local item = self:Find(id)
@@ -780,6 +787,13 @@ __onrusha_modules["Core/ConfigStudio"] = function()
     function Studio:Ready(placeId)
         local id = self.Autoload[tostring(placeId)]
         if not id then return false, "No autoload configured." end
+        local binding = self.RuntimeBinding
+        if binding then
+            local item = self:Find(id)
+            if not item or item.SchemaId ~= binding.Id or binding.PlaceId ~= placeId then
+                return false, "Autoload schema changed. Review the saved configuration."
+            end
+        end
         local preview, failure = self:Preview(id)
         if not preview then return false, failure end
         return self:Apply(id, preview, placeId)
@@ -808,7 +822,7 @@ __onrusha_modules["Core/ConfigStudio"] = function()
         if (kind~="place" and kind~="universe") or not id:match("^[1-9]%d*$") or #id>16 then return nil,"Choose Place ID or Universe ID and a positive identifier." end
         return self:RemoteGET("/api/config-games/resolve?kind="..kind.."&id="..id)
     end
-    function Studio:RuntimeSchema(placeId)
+    function Studio:RuntimeSchema(placeId, selection, schemaId)
         local json, failure = self.Configs:Export()
         if not json then return nil, failure end
         local doc, parseError = self.Configs:_parse(json, true)
@@ -816,11 +830,12 @@ __onrusha_modules["Core/ConfigStudio"] = function()
         local categories, indexed = {}, {}
         local types = { Toggle = "toggle", Slider = "slider", Dropdown = "dropdown", Textbox = "text", TextBox = "text", Input = "text", Keybind = "keybind", Hotkey = "keybind", Bind = "keybind", ColorPicker = "color", Colorpicker = "color" }
         for id, value in pairs(doc.Values) do
+            if selection and not selection[id] then continue end
             local component = self.Owner._components[id]
             local kind = component and types[component.Type]
             if not kind then return nil, "Some controls do not expose a compatible schema. JSON mode remains available." end
             local options = component._options or {}
-            local group = tostring(id):match("^([^/%.]+)") or "general"
+            local group = component._tabName or tostring(id):match("^([^/%.]+)/") or "General"
             if not indexed[group] then indexed[group] = { id = group, label = group, settings = {} }; table.insert(categories, indexed[group]) end
             local spec = { id = id, type = kind, label = component.Name or id, description = component.Description or "", default = value }
             if kind == "slider" then spec.min = options.Min or 0; spec.max = options.Max or 100; spec.step = options.Step or 1 end
@@ -833,11 +848,36 @@ __onrusha_modules["Core/ConfigStudio"] = function()
         end
         table.sort(categories, function(a, b) return a.label < b.label end)
         for _, category in ipairs(categories) do table.sort(category.settings, function(a,b) return a.label < b.label end) end
-        local id = "runtime-" .. tostring(placeId)
+        local id = schemaId or "runtime-" .. tostring(placeId)
         local schema = { schemaVersion = 1, categories = categories }
         local valid, errorMessage = self:RegisterSchema(id, schema)
         if not valid then return nil, errorMessage end
         return id, schema
+    end
+    function Studio:BindRuntime(spec)
+        if type(spec) ~= "table" or type(spec.Id) ~= "string" or spec.Id == "" or #spec.Id > 100 or not finite(spec.PlaceId) or spec.PlaceId < 1 or type(spec.Controls) ~= "table" or #spec.Controls == 0 then
+            return false, "A trusted binding needs an ID, Place ID and explicit control IDs."
+        end
+        local selected = {}
+        for _,id in ipairs(spec.Controls) do
+            if type(id) ~= "string" or selected[id] or not self.Owner._components[id] then
+                return false, "Unknown or repeated runtime control."
+            end
+            selected[id] = true
+        end
+        local id, schema = self:RuntimeSchema(spec.PlaceId, selected, spec.Id)
+        if not id then return false, schema end
+        self.RuntimeBinding = {Id=id, PlaceId=spec.PlaceId, Controls=selected}
+        return true, schema
+    end
+    function Studio:RuntimeDocument()
+        if not self.RuntimeBinding then return self.Configs:Export() end
+        local snapshot = self.Configs:_snapshot()
+        local values = {}
+        for id in pairs(self.RuntimeBinding.Controls) do values[id] = snapshot.Values[id] end
+        local ok, source = pcall(function() return self.Http:JSONEncode({Version=1,Values=values}) end)
+        if not ok then return nil, "Runtime export failed." end
+        return source
     end
     function Studio:Clipboard(json)
         local fn = self.Files.setclipboard or self.Files.toclipboard
@@ -853,7 +893,6 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
     return function(env)
         local make, theme, cleanup, ui = env.Make, env.Theme, env.Cleanup, env.UI
         local studio, configPanel = ui.Studio, env.Panel
-        local manager = env.Configs
         local context=env.Context
         local pane = make("Frame", { Name = "ConfigStudio", Size = UDim2.fromScale(1,1), Visible = false, BorderSizePixel = 0, ZIndex = 160 }, configPanel)
         theme:Bind(pane, { BackgroundColor3 = "Background" })
@@ -865,6 +904,7 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
             local obj = make("TextButton", { Text = text, Position = UDim2.fromOffset(x,y), Size = UDim2.fromOffset(width,28), BorderSizePixel = 0, TextSize = 10, Font = Enum.Font.GothamMedium, ZIndex = 164 }, parent)
             theme:Bind(obj, { BackgroundColor3 = "Hover", TextColor3 = "Text" }); make("UICorner", { CornerRadius = UDim.new(0,5) }, obj)
             if callback then obj.Activated:Connect(callback) end
+            if context and context.Motion then __require("Core/Surface").Interactive(context,obj,nil,make) end
             return obj
         end
         local function input(parent, text, x, y, width, height)
@@ -896,6 +936,7 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
         local generation = 0
         local settingPage,settingsTotal=0,0
         local recentOnly=false
+        local collapsedGroups={}
         local selectedSchemaId=nil
         local identifierKind="place"
         local renderList, renderVisual, open
@@ -921,10 +962,14 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
             for _, category in ipairs(schema.categories) do
                 local heading = label(visual,category.label,0,0,-4,26); heading.LayoutOrder = #visual:GetChildren()
                 for _, spec in ipairs(studio:Flatten(category.settings) or {}) do
+                    local collapsed=false
+                    for _,parentId in ipairs(spec._parents or {}) do if collapsedGroups[parentId] then collapsed=true;break end end
+                    if collapsed and query=="" then continue end
                     if query == "" or (tostring(spec.label or spec.id) .. " " .. category.label):lower():find(query,1,true) then
                         matched=matched+1
                         if matched<=settingPage*30 or matched>(settingPage+1)*30 then continue end
                         local row = make("Frame", { Size = UDim2.new(1,-5,0,74), BackgroundTransparency = 1, LayoutOrder = #visual:GetChildren(), ZIndex = 163 }, visual)
+                        make("UIPadding",{PaddingLeft=UDim.new(0,(spec._depth or 0)*10)},row)
                         label(row,tostring(spec.label or spec.id),0,0,-4,22)
                         local value = doc.Values[spec.id]
                         local contract=studio.Controls[spec.type]
@@ -934,6 +979,8 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
                             if not rendered then label(row,"Custom control failed: "..tostring(dispose),0,28,-4,40)
                             elseif type(dispose)=="function" then row.Destroying:Connect(dispose)
                             elseif type(dispose)=="table" and type(dispose.Destroy)=="function" then row.Destroying:Connect(function()dispose:Destroy()end) end
+                        elseif spec.type=="slider" or spec.type=="color" then
+                            __require("Core/FormControls").Build({Spec=spec,Parent=row,Make=make,Theme=theme,Input=game:GetService("UserInputService"),Value=value,Set=function(nextValue)return writeValue(spec.id,nextValue)end})
                         elseif spec.type == "toggle" then
                             local control; control = button(row,value == true and "Enabled" or "Disabled",0,28,140,function() value = not value; writeValue(spec.id,value); control.Text = value and "Enabled" or "Disabled" end)
                         elseif spec.type == "dropdown" or spec.type == "multi-select" then
@@ -961,8 +1008,10 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
                             end)
                         elseif spec.type=="button" and studio.Actions[spec.id] then
                             button(row,spec.label or spec.id,0,28,210,function()local ok,message=studio:InvokeAction(spec.id,active.Id);refreshState(ok and "Trusted action completed." or message)end)
-                        elseif spec.type == "button" or spec.type == "group" then
-                            label(row,spec.type=="group" and "Grouped settings follow below." or "No trusted runtime action registered.",0,28,-4,30)
+                        elseif spec.type=="group" then
+                            button(row,collapsedGroups[spec.id] and "Expand group" or "Collapse group",0,28,150,function()collapsedGroups[spec.id]=not collapsedGroups[spec.id];renderVisual()end)
+                        elseif spec.type == "button" then
+                            label(row,"No trusted runtime action registered.",0,28,-4,30)
                         else
                             local initial = tostring(value or "")
                             if spec.type == "keybind" then initial = type(value) == "table" and value.Name or "Unknown" end
@@ -998,8 +1047,9 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
             local ordered=table.clone(studio.Items)
             if recentOnly then table.sort(ordered,function(a,b)return (tonumber(a.LastUsed) or 0)>(tonumber(b.LastUsed) or 0)end) end
             for _, item in ipairs(ordered) do
-                if (not recentOnly or (tonumber(item.LastUsed) or 0)>0) and item.Name:lower():find(localSearch.Text:lower(),1,true) then count=count+1; local b=button(list,item.Name,0,0,136,function() open(item) end); b.LayoutOrder=count; if active==item then theme:Bind(b,{TextColor3="Accent"}) end end
+                if (not recentOnly or (tonumber(item.LastUsed) or 0)>0) and item.Name:lower():find(localSearch.Text:lower(),1,true) then count=count+1; if count>30 then continue end; local b=button(list,item.Name,0,0,136,function() open(item) end); b.LayoutOrder=count; if active==item then theme:Bind(b,{TextColor3="Accent"}) end end
             end
+            if count>30 then label(list,"First 30 matches. Refine the search to find other copies.",0,0,136,56) end
             if count==0 then label(list,"No local configs. Create one or import JSON.",0,0,136,65) end
         end
         localSearch:GetPropertyChangedSignal("Text"):Connect(renderList)
@@ -1014,8 +1064,8 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
         local function create()
             if active and active.Draft and pendingSwitch~="new" then pendingSwitch="new"; refreshState("Unsaved draft retained. Press New again to create another config."); return end
             if identifierKind=="universe" then refreshState("Resolve this Universe ID to its root Place ID before creating.");return end
-            local schemaId = selectedSchemaId or (not custom and studio:RuntimeSchema(game.PlaceId) or "")
-            local exported = not custom and manager:Export() or json.Text
+            local schemaId = selectedSchemaId or (not custom and (studio.RuntimeBinding and studio.RuntimeBinding.Id or studio:RuntimeSchema(game.PlaceId)) or "")
+            local exported = not custom and studio:RuntimeDocument() or json.Text
             if selectedSchemaId then
                 local values={}
                 for _,category in ipairs(studio.Schemas[selectedSchemaId].categories) do for _,spec in ipairs(studio:Flatten(category.settings) or {}) do if spec.default~=nil and spec.type~="button" and spec.type~="group" then values[spec.id]=spec.default end end end
@@ -1062,6 +1112,18 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
                             if release.has_schema and type(release.schema_id)=="string" then local schemaData,errorMessage=studio:RemoteGET("/api/config-schemas/"..release.schema_id);if not picker.Parent then return end;if not schemaData then heading.Text=tostring(errorMessage);return end;local ok,message=studio:RegisterSchema(release.schema_id,schemaData.schema);if not ok then heading.Text=tostring(message);return end;selectedSchemaId=release.schema_id;custom=true;source.Text="Registered schema" else selectedSchemaId=nil;custom=true;source.Text="Custom game / JSON" end
                             identifierKind="place";place.Text=tostring(release.place_id or "");name.Text=tostring(release.title or "New configuration"):sub(1,48);picker:Destroy();refreshState(release.has_schema and "Schema selected. Create a local draft." or "No schema: enter its Place ID and edit JSON.")
                         end);choice.ZIndex=173
+                        choice.Size=UDim2.new(1,-6,0,62)
+                        choice.TextWrapped=true
+                        choice.TextXAlignment=Enum.TextXAlignment.Left
+                        make("UIPadding",{PaddingLeft=UDim.new(0,66),PaddingRight=UDim.new(0,8)},choice)
+                        local fallback=make("TextLabel",{Text=tostring(release.game or "ON"):sub(1,2):upper(),Position=UDim2.fromOffset(-58,6),Size=UDim2.fromOffset(48,48),BackgroundTransparency=.35,TextSize=14,Font=Enum.Font.GothamMedium,ZIndex=174},choice)
+                        theme:Bind(fallback,{BackgroundColor3="Card",TextColor3="Accent"})
+                        local universe=tonumber(release.universe_id)
+                        if universe and universe>0 then
+                            local uri="rbxthumb://type=GameIcon&id="..tostring(universe).."&w=150&h=150"
+                            make("ImageLabel",{Image=uri,Position=UDim2.fromOffset(-58,6),Size=UDim2.fromOffset(48,48),BackgroundTransparency=1,ZIndex=175},choice)
+                            context.Assets:Warm(uri,context.Motion.Quality)
+                        end
                     end
                 end
                 if count==0 then local empty=label(gameList,"No matching games. Custom Game remains available.",0,0,-8,50);empty.ZIndex=173 end
@@ -1097,7 +1159,7 @@ __onrusha_modules["Core/ConfigStudioView"] = function()
         button(pane,"Duplicate",14,385,142,function() if active then local item,failure=studio:Duplicate(active.Id,(active.Name:sub(1,42)) .. " copy"); if item then active=nil; open(item) else refreshState(failure) end end end)
         button(pane,"Delete",14,420,142,function() if not active then return end; if pendingSwitch~="delete" then pendingSwitch="delete"; refreshState("Press Delete again to remove only this local copy."); return end; studio:Delete(active.Id); active=nil; pendingSwitch=nil; renderList(); refreshState() end)
         button(pane,"Autoload",168,451,100,function() if not active then return end; local chosen=active.Id; if studio.Autoload[tostring(active.PlaceId)]==chosen then chosen=nil end; local ok,message=studio:SetAutoload(active.PlaceId,chosen); refreshState(message); notify("Autoload",(ok and "Saved. Trusted script calls ui:ConfigReady() after registering its controls." or message),ok) end)
-        button(pane,"Publish via website",276,451,150,function() if not active then return end; if active.Draft then refreshState("Save locally before publishing."); return end; local ok,message=studio:Clipboard(active.Json); notify("Publish on your account",(ok and "JSON copied. " or message .. " ") .. "Open https://onrusha.fun/configs/studio, sign in, import JSON and submit for review.",ok) end)
+        button(pane,"Publish via website",276,451,150,function() if not active then return end; if active.Draft then refreshState("Save locally before publishing."); return end; local ok,message=studio:Clipboard(active.Json); notify("Publish on your account",(ok and "JSON copied. " or message .. " ") .. "Open https://onrusha.fun/configs/studio, sign in, import JSON and publish after validation.",ok) end)
         button(pane,"Discard draft",434,451,88,function() if active then if pendingSwitch~="discard" then pendingSwitch="discard"; refreshState("Press Discard again to restore the saved version."); return end; active.Draft=nil; active.State="Saved"; pendingSwitch=nil; setJson(active.Json); changes=nil; studio:Persist(); renderVisual(); refreshState() end end)
         local function cancelCapture()
             if context._listeningKeybind and context._listeningKeybind._studioCapture then context._listeningKeybind._setListening(false);context._listeningKeybind=nil end
@@ -1123,7 +1185,7 @@ __onrusha_modules["Core/Motion"] = function()
     function Motion:SetQuality(quality, automatic)
         if not budgets[quality] then return false, "Unknown motion quality." end
         self.Quality = quality; self.Auto = automatic == true; self.Slow = 0; self.Fast = 0
-        if quality == "Minimal" then self:CancelAll() end
+        if quality == "Minimal" then self:CancelAll(true) end
         if self.OnQuality then self.OnQuality(quality) end
         return true
     end
@@ -1142,7 +1204,7 @@ __onrusha_modules["Core/Motion"] = function()
         if record.Connection then record.Connection:Disconnect() end
         pcall(function() record.Tween:Cancel() end)
     end
-    function Motion:Play(object,duration,properties,easing)
+    function Motion:Play(object,duration,properties,easing,direction,realTime)
         if self.Destroyed or not object then return nil end
         self:Cancel(object)
         local settings = self.Settings() or {}
@@ -1150,9 +1212,9 @@ __onrusha_modules["Core/Motion"] = function()
             for key,value in pairs(properties) do object[key]=value end
             return nil
         end
-        local speed = math.max(0.2,tonumber(settings.AnimationSpeed) or 1)
-        local nextTween = self.Service:Create(object,TweenInfo.new(math.max(0,duration)/speed,easing or Enum.EasingStyle.Quart,Enum.EasingDirection.Out),properties)
-        local record = { Tween=nextTween }
+        local speed = realTime and 1 or math.max(0.2,tonumber(settings.AnimationSpeed) or 1)
+        local nextTween = self.Service:Create(object,TweenInfo.new(math.max(0,duration)/speed,easing or Enum.EasingStyle.Quart,direction or Enum.EasingDirection.Out),properties)
+        local record = { Tween=nextTween, Goal=properties }
         self.Active[object] = record; self.Count = self.Count+1
         record.Connection = nextTween.Completed:Connect(function()
             if record.Connection then record.Connection:Disconnect(); record.Connection=nil end
@@ -1163,7 +1225,7 @@ __onrusha_modules["Core/Motion"] = function()
     function Motion:Sequence(steps)
         local token = { Cancelled=false, Done=false }
         self.Groups[token]=true
-        function token:Cancel() self.Cancelled=true end
+        function token.Cancel(cancelToken) cancelToken.Cancelled=true end
         task.spawn(function()
             for _,step in ipairs(steps) do
                 if token.Cancelled or self.Destroyed then break end
@@ -1189,59 +1251,790 @@ __onrusha_modules["Core/Motion"] = function()
         for _,step in ipairs(steps) do table.insert(tokens,self:Sequence({step})) end
         return { Cancel=function() for _,token in ipairs(tokens) do token:Cancel() end end, Tokens=tokens }
     end
-    function Motion:CancelAll()
+    function Motion:CancelAll(settle)
         for token in pairs(self.Groups) do token:Cancel() end
         local objects={}; for object in pairs(self.Active) do table.insert(objects,object) end
-        for _,object in ipairs(objects) do self:Cancel(object) end
+        for _,object in ipairs(objects) do
+            local record = self.Active[object]
+            self:Cancel(object)
+            if settle and record then
+                for key,value in pairs(record.Goal) do object[key]=value end
+            end
+        end
     end
     function Motion:Destroy() self:CancelAll(); self.Destroyed=true; table.clear(self.Groups) end
     return Motion
 end
 
+-- ===== INTERNAL MODULE: Core/FormControls =====
+__onrusha_modules["Core/FormControls"] = function()
+	local Form = {}
+	function Form.Quantize(value, minimum, maximum, step)
+		if
+			type(value) ~= "number"
+			or value ~= value
+			or type(step) ~= "number"
+			or step <= 0
+			or minimum > maximum
+		then
+			return nil
+		end
+		return math.clamp(minimum + math.floor((value - minimum) / step + 0.5) * step, minimum, maximum)
+	end
+	function Form.Build(env)
+		local spec, row, make = env.Spec, env.Parent, env.Make
+		if spec.type ~= "slider" and spec.type ~= "color" then
+			return false
+		end
+		local inputService = env.Input
+		local function rail(y, initial, minimum, maximum, step, commit, color)
+			local track = make(
+				"TextButton",
+				{
+					Text = "",
+					AutoButtonColor = false,
+					Position = UDim2.fromOffset(0, y),
+					Size = UDim2.new(1, -76, 0, 20),
+					BackgroundTransparency = 1,
+					BorderSizePixel = 0,
+					ZIndex = 165,
+				},
+				row
+			)
+			local background = make(
+				"Frame",
+				{ Position = UDim2.fromOffset(0, 8), Size = UDim2.new(1, 0, 0, 3), BorderSizePixel = 0, ZIndex = 165 },
+				track
+			)
+			env.Theme:Bind(background, { BackgroundColor3 = "Border" })
+			local fill =
+				make("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0, ZIndex = 166 }, background)
+			if color then
+				fill.BackgroundColor3 = color
+			else
+				env.Theme:Bind(fill, { BackgroundColor3 = "Accent" })
+			end
+			local thumb = make(
+				"Frame",
+				{
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromScale(0, 0.5),
+					Size = UDim2.fromOffset(8, 12),
+					BorderSizePixel = 0,
+					ZIndex = 167,
+				},
+				background
+			)
+			env.Theme:Bind(thumb, { BackgroundColor3 = "Text" })
+			local output = make(
+				"TextLabel",
+				{
+					Position = UDim2.new(1, -68, 0, y),
+					Size = UDim2.fromOffset(68, 20),
+					BackgroundTransparency = 1,
+					TextSize = 10,
+					Font = Enum.Font.Code,
+					ZIndex = 165,
+				},
+				row
+			)
+			env.Theme:Bind(output, { TextColor3 = "SecondaryText" })
+			local current = initial
+			local function render(value)
+				local alpha = maximum == minimum and 0 or (value - minimum) / (maximum - minimum)
+				fill.Size = UDim2.fromScale(alpha, 1)
+				thumb.Position = UDim2.fromScale(alpha, 0.5)
+				output.Text = string.format("%.3g", value)
+			end
+			render(initial)
+			local active, dragging = nil, false
+			local function update(point)
+				if track.AbsoluteSize.X <= 0 then
+					return
+				end
+				local alpha = math.clamp((point.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+				local nextValue = Form.Quantize(minimum + (maximum - minimum) * alpha, minimum, maximum, step)
+				if nextValue and commit(nextValue) then
+					current = nextValue
+					render(current)
+				end
+			end
+			local began = track.InputBegan:Connect(function(input)
+				if
+					input.UserInputType == Enum.UserInputType.MouseButton1
+					or input.UserInputType == Enum.UserInputType.Touch
+				then
+					active = input
+					dragging = true
+					update(input.Position)
+				end
+			end)
+			local moved = inputService.InputChanged:Connect(function(input)
+				if
+					dragging and (input == active or input.UserInputType == Enum.UserInputType.MouseMovement)
+				then
+					update(input.Position)
+				end
+			end)
+			local ended = inputService.InputEnded:Connect(function(input)
+				if input == active or input.UserInputType == Enum.UserInputType.MouseButton1 then
+					dragging = false
+					active = nil
+				end
+			end)
+			local destroy
+			destroy = row.Destroying:Connect(function()
+				dragging = false
+				began:Disconnect()
+				moved:Disconnect()
+				ended:Disconnect()
+				destroy:Disconnect()
+			end)
+		end
+		if spec.type == "slider" then
+			local value = Form.Quantize(tonumber(env.Value) or spec.min, spec.min, spec.max, spec.step)
+			rail(30, value, spec.min, spec.max, spec.step, env.Set)
+			local hint = make(
+				"TextLabel",
+				{
+					Text = tostring(spec.min) .. " / " .. tostring(spec.max) .. "  STEP " .. tostring(
+						spec.step
+					),
+					Position = UDim2.fromOffset(0, 53),
+					Size = UDim2.new(1, 0, 0, 14),
+					BackgroundTransparency = 1,
+					TextXAlignment = Enum.TextXAlignment.Left,
+					TextSize = 9,
+					Font = Enum.Font.Code,
+					ZIndex = 165,
+				},
+				row
+			)
+			env.Theme:Bind(hint, { TextColor3 = "Muted" })
+		else
+			row.Size = UDim2.new(1, -5, 0, 150)
+			local color = type(env.Value) == "table" and table.clone(env.Value)
+				or { __onrushaType = "Color3", R = 1, G = 1, B = 1 }
+			local swatch = make(
+				"Frame",
+				{
+					Position = UDim2.fromOffset(0, 26),
+					Size = UDim2.new(1, -4, 0, 18),
+					BackgroundColor3 = Color3.new(color.R, color.G, color.B),
+					BorderSizePixel = 0,
+					ZIndex = 165,
+				},
+				row
+			)
+			for index, channel in ipairs({ "R", "G", "B" }) do
+				rail(
+					49 + (index - 1) * 30,
+					math.floor(color[channel] * 255 + 0.5),
+					0,
+					255,
+					1,
+					function(value)
+						local proposed = table.clone(color)
+						proposed[channel] = value / 255
+						if not env.Set(proposed) then
+							return false
+						end
+						color = proposed
+						swatch.BackgroundColor3 = Color3.new(color.R, color.G, color.B)
+						return true
+					end,
+					Color3.new(
+						channel == "R" and 0.8 or 0.2,
+						channel == "G" and 0.8 or 0.2,
+						channel == "B" and 0.8 or 0.2
+					)
+				)
+			end
+		end
+		return true
+	end
+	return Form
+end
+
+-- ===== INTERNAL MODULE: Core/Assets =====
+__onrusha_modules["Core/Assets"] = function()
+	local Assets = {}
+	Assets.__index = Assets
+	function Assets.new(provider)
+		return setmetatable(
+			{ Provider = provider, Cache = {}, Order = {}, Active = 0, Destroyed = false },
+			Assets
+		)
+	end
+	function Assets:Warm(uri, quality)
+		if
+			self.Destroyed
+			or quality == "Minimal"
+			or type(uri) ~= "string"
+			or #uri > 200
+			or not (uri:match("^rbxassetid://%d+$") or uri:match("^rbxthumb://"))
+		then
+			return false
+		end
+		if self.Cache[uri] ~= nil then
+			return self.Cache[uri]
+		end
+		if self.Active >= 2 then
+			return false
+		end
+		self.Cache[uri] = "loading"
+		table.insert(self.Order, uri)
+		if #self.Order > 64 then
+			local oldest = table.remove(self.Order, 1)
+			self.Cache[oldest] = nil
+		end
+		self.Active = self.Active + 1
+		task.spawn(function()
+			local ok = pcall(function()
+				self.Provider:PreloadAsync({ uri })
+			end)
+			self.Active = math.max(0, self.Active - 1)
+			if not self.Destroyed then
+				self.Cache[uri] = ok
+			end
+		end)
+		return true
+	end
+	function Assets:Destroy()
+		self.Destroyed = true
+		table.clear(self.Cache)
+		table.clear(self.Order)
+	end
+	return Assets
+end
+
+-- ===== INTERNAL MODULE: Core/Surface =====
+__onrusha_modules["Core/Surface"] = function()
+	local Surface = {}
+	Surface.Tokens = {
+		WindowRadius = 10,
+		PanelRadius = 8,
+		CardRadius = 6,
+		ControlRadius = 5,
+		Space = 12,
+		BodySize = 12,
+		LabelSize = 10,
+	}
+	local profiles = {
+		Minimal = { Depth = 0, Hover = 1, Press = 1, Tilt = 0, Entry = 0 },
+		Balanced = { Depth = 2, Hover = 1.008, Press = 0.985, Tilt = 0, Entry = 0.12 },
+		Cinematic = { Depth = 6, Hover = 1.018, Press = 0.97, Tilt = 0.35, Entry = 0.24 },
+	}
+	function Surface.Profile(ctx)
+		if ctx.Settings.ReducedMotion or ctx.Settings.AnimationsEnabled == false then
+			return profiles.Minimal
+		end
+		return profiles[ctx.Motion.Quality] or profiles.Balanced
+	end
+	function Surface.ApplyQuality(ctx, quality)
+		ctx.Settings.MotionQuality = quality
+		if quality == "Minimal" then
+			if ctx._introController then
+				ctx._introController:Skip()
+			end
+			if not ctx._motionMinimal then
+				ctx._beforeMotionLowPerformance = ctx.Settings.LowPerformance
+				ctx._motionMinimal = true
+			end
+			ctx.Settings.LowPerformance = true
+			if ctx.StopWindowParticles then
+				ctx.StopWindowParticles()
+			end
+		elseif ctx._motionMinimal then
+			ctx.Settings.LowPerformance = ctx._beforeMotionLowPerformance == true
+			ctx._motionMinimal = false
+		end
+		if ctx.Effects then
+			local density = ctx._options and ctx._options.EffectDensity or 8
+			ctx.Effects:SetDensity(quality == "Balanced" and math.min(4, density) or density)
+			ctx.Effects:SetReducedMotion(
+				quality == "Minimal"
+					or ctx.Settings.ReducedMotion == true
+					or ctx.Settings.LowPerformance == true
+			)
+		end
+		if ctx.WindowShadow then
+			ctx.WindowShadow.Enabled = quality ~= "Minimal" and ctx.Settings.UIShadowEnabled ~= false
+		end
+		if ctx._depthPlanes then
+			for _, plane in ipairs(ctx._depthPlanes) do
+				plane.Visible = quality ~= "Minimal"
+			end
+		end
+	end
+	function Surface.Interactive(ctx, object, cleanup, make)
+		if object:GetAttribute("OnrushaSurfaceBound") then
+			return
+		end
+		object:SetAttribute("OnrushaSurfaceBound", true)
+		local scale = make("UIScale", { Scale = 1 }, object)
+		local connections = {}
+		local hover = false
+		local function animate(pressed)
+			if ctx._destroyed or not object.Parent then
+				return
+			end
+			local profile = Surface.Profile(ctx)
+			ctx.Motion:Play(
+				scale,
+				0.14,
+				{ Scale = pressed and profile.Press or hover and profile.Hover or 1 }
+			)
+		end
+		table.insert(
+			connections,
+			object.MouseEnter:Connect(function()
+				hover = true
+				animate(false)
+			end)
+		)
+		table.insert(
+			connections,
+			object.MouseLeave:Connect(function()
+				hover = false
+				animate(false)
+			end)
+		)
+		table.insert(
+			connections,
+			object.InputBegan:Connect(function(input)
+				if
+					input.UserInputType == Enum.UserInputType.MouseButton1
+					or input.UserInputType == Enum.UserInputType.Touch
+				then
+					animate(true)
+				end
+			end)
+		)
+		table.insert(
+			connections,
+			object.InputEnded:Connect(function()
+				animate(false)
+			end)
+		)
+		local disposed = false
+		local function dispose()
+			if disposed then
+				return
+			end
+			disposed = true
+			ctx.Motion:Cancel(scale)
+			for _, connection in ipairs(connections) do
+				connection:Disconnect()
+			end
+			table.clear(connections)
+			if scale.Parent then
+				scale:Destroy()
+			end
+		end
+		table.insert(connections, object.Destroying:Connect(dispose))
+		-- The object owns disposal; no per-card closures retained by the global cleanup.
+		if cleanup then
+			cleanup:Add(dispose)
+		end
+		return dispose
+	end
+	function Surface.Reveal(ctx, page, make)
+		if not ctx.Motion then
+			return
+		end
+		local profile = Surface.Profile(ctx)
+		if profile.Entry == 0 then
+			page.Position = UDim2.fromOffset(0, 0)
+			page.Rotation = 0
+			local existing = page:FindFirstChild("SurfaceEntry")
+			if existing then
+				ctx.Motion:Cancel(existing)
+				existing.Scale = 1
+			end
+			return
+		end
+		local scale = page:FindFirstChild("SurfaceEntry")
+			or make("UIScale", { Name = "SurfaceEntry", Scale = 1 }, page)
+		scale.Scale = ctx.Motion.Quality == "Cinematic" and 0.98 or 0.995
+		page.Rotation = profile.Tilt
+		ctx.Motion:Play(scale, profile.Entry, { Scale = 1 })
+		ctx.Motion:Play(page, profile.Entry, { Position = UDim2.fromOffset(0, 0), Rotation = 0 })
+	end
+	function Surface.Depth(ctx, window, make, cleanup)
+		local layers = {}
+		for index = 1, 2 do
+			local layer = make(
+				"Frame",
+				{
+					Name = "DepthPlane" .. index,
+					Position = UDim2.new(1, -4 - index * 7, 0, 12 + index * 6),
+					Size = UDim2.fromOffset(1, 38 + index * 10),
+					BackgroundTransparency = 0.65,
+					BorderSizePixel = 0,
+					ZIndex = 2,
+					Active = false,
+					Visible = Surface.Profile(ctx).Depth > 0,
+				},
+				window
+			)
+			ctx.Theme:Bind(layer, { BackgroundColor3 = "Accent" })
+			table.insert(layers, layer)
+		end
+		local last = 0
+		cleanup:Add(window.MouseMoved:Connect(function(x, y)
+			if not ctx.UI.IsOpen or os.clock() - last < 1 / 30 then
+				return
+			end
+			last = os.clock()
+			local profile = Surface.Profile(ctx)
+			local dx = math.clamp(
+				(x - window.AbsolutePosition.X) / math.max(1, window.AbsoluteSize.X) - 0.5,
+				-0.5,
+				0.5
+			)
+			local dy = math.clamp(
+				(y - window.AbsolutePosition.Y) / math.max(1, window.AbsoluteSize.Y) - 0.5,
+				-0.5,
+				0.5
+			)
+			for index, layer in ipairs(layers) do
+				layer.Visible = profile.Depth > 0
+				ctx.Motion:Play(
+					layer,
+					0.25,
+					{
+						Position = UDim2.new(
+							1,
+							-4 - index * 7 + dx * profile.Depth * index,
+							0,
+							12 + index * 6 + dy * profile.Depth * index
+						),
+					}
+				)
+			end
+		end))
+		return layers
+	end
+	return Surface
+end
+
 -- ===== INTERNAL MODULE: Core/Intro =====
 __onrusha_modules["Core/Intro"] = function()
-    return function(env)
-        local ctx, ui, make, theme = env.Context,env.UI,env.Make,env.Theme
-        if env.Options.LoadingScreen == false or ctx.Motion.Quality=="Minimal" or ctx.Settings.ReducedMotion then env.Finish(); return end
-        local overlay=make("CanvasGroup",{Name="OnrushaLoadingIntro",Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.fromRGB(6,7,9),BackgroundTransparency=0.15,GroupTransparency=1,BorderSizePixel=0,ZIndex=250,Active=true},env.Parent)
-        ctx._introOverlay=overlay; ctx._introCancelled=false
-        local panel=make("Frame",{Name="CinematicBoot",AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.52),Size=UDim2.fromOffset(320,246),BackgroundColor3=theme:Get().Card,BorderSizePixel=0,ZIndex=251},overlay)
-        make("UICorner",{CornerRadius=UDim.new(0,8)},panel)
-        make("UIStroke",{Color=theme:Get().Border,Thickness=1,Transparency=.1},panel)
-        local emblem=make("Frame",{Name="OnrushaEmblem",Position=UDim2.fromOffset(26,24),Size=UDim2.fromOffset(42,42),BackgroundTransparency=1,Rotation=-8,ZIndex=252},panel)
-        for index=1,3 do make("Frame",{Name="BrandLayer"..index,Position=UDim2.fromOffset((index-1)*11,0),Size=UDim2.fromOffset(7,42-(index-1)*9),BackgroundColor3=theme:Get().Accent,BackgroundTransparency=(index-1)*.12,BorderSizePixel=0,ZIndex=253},emblem) end
-        local function text(value,x,y,w,h,size,color)
-            return make("TextLabel",{Text=value,Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),BackgroundTransparency=1,Font=Enum.Font.GothamMedium,TextSize=size,TextColor3=color or theme:Get().Text,TextXAlignment=Enum.TextXAlignment.Left,ZIndex=253},panel)
-        end
-        text("ONRUSHA",84,24,210,28,21)
-        text("CONFIG STUDIO / WORKSPACE",84,54,210,16,9,theme:Get().SecondaryText)
-        local stages=ctx._bootStages or {}
-        local rows={{"Interface",stages.Interface},{"Built-in controls",stages.Controls},{"Configuration core",stages.Configs},{ui.Studio.Storage=="file" and "Local journal available" or "Session memory available",stages.Storage}}
-        for index,row in ipairs(rows) do
-            make("Frame",{Position=UDim2.fromOffset(27,94+(index-1)*27),Size=UDim2.fromOffset(4,4),BackgroundColor3=row[2] and theme:Get().Accent or theme:Get().Warning,BorderSizePixel=0,ZIndex=253},panel)
-            text(row[1],42,86+(index-1)*27,235,20,11,row[2] and theme:Get().SecondaryText or theme:Get().Warning)
-        end
-        local skip=make("TextButton",{Text="Skip reveal",Position=UDim2.fromOffset(205,211),Size=UDim2.fromOffset(90,23),BackgroundTransparency=1,TextSize=10,Font=Enum.Font.GothamMedium,TextColor3=theme:Get().SecondaryText,ZIndex=254},panel)
-        local skipped=false
-        local connection=skip.Activated:Connect(function() skipped=true end)
-        ctx.Motion:Play(overlay,.14,{GroupTransparency=0})
-        ctx.Motion:Play(panel,.24,{Position=UDim2.fromScale(.5,.5)})
-        ctx.Motion:Play(emblem,.3,{Rotation=0})
-        local started=os.clock()
-        local duration=ctx.Motion.Quality=="Cinematic" and .85 or .4
-        while os.clock()-started<duration and not skipped do
-            if ctx._destroyed or ctx._introCancelled or not overlay.Parent then connection:Disconnect(); return end
-            task.wait(.03)
-        end
-        connection:Disconnect()
-        if not ctx._destroyed and not ctx._introCancelled then
-            ctx.Motion:Play(overlay,.14,{GroupTransparency=1})
-            task.wait(.15)
-            if overlay.Parent then overlay:Destroy() end
-            ctx._introOverlay=nil
-            env.Finish()
-        end
-    end
+	return function(env)
+		local ctx, ui, make, theme = env.Context, env.UI, env.Make, env.Theme
+		if ctx._introController then
+			ctx._introController:Cancel()
+		end
+		local motion = ctx.Motion
+		if
+			env.Options.LoadingScreen == false
+			or motion.Quality == "Minimal"
+			or ctx.Settings.ReducedMotion
+		then
+			env.Finish()
+			return { Cancel = function() end, Skip = function() end, Lightweight = true }
+		end
+		local cinematic = motion.Quality == "Cinematic"
+		local palette = theme:Get()
+		local overlay = make(
+			"CanvasGroup",
+			{
+				Name = "OnrushaLoadingIntro",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundColor3 = palette.Background,
+				BackgroundTransparency = 0.03,
+				GroupTransparency = 1,
+				BorderSizePixel = 0,
+				ZIndex = 250,
+				Active = true,
+			},
+			env.Parent
+		)
+		local composition = make(
+			"Frame",
+			{
+				Name = "BrandComposition",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.52),
+				Size = UDim2.fromOffset(360, 270),
+				BackgroundTransparency = 1,
+				ZIndex = 251,
+			},
+			overlay
+		)
+		local fit = make(
+			"UIScale",
+			{
+				Scale = math.min(
+					1,
+					math.max(0.45, env.Parent.AbsoluteSize.X / 400),
+					math.max(0.45, env.Parent.AbsoluteSize.Y / 310)
+				),
+			},
+			composition
+		)
+		local objects = { overlay, composition, fit }
+		local connections = {}
+		local controller = { Closed = false, Objects = objects, Lightweight = false }
+		local sequence
+		local function finish(reveal)
+			if controller.Closed then
+				return
+			end
+			controller.Closed = true
+			if sequence then
+				sequence:Cancel()
+			end
+			for _, connection in ipairs(connections) do
+				connection:Disconnect()
+			end
+			table.clear(connections)
+			for _, object in ipairs(objects) do
+				motion:Cancel(object)
+			end
+			if overlay.Parent then
+				overlay:Destroy()
+			end
+			if ctx._introOverlay == overlay then
+				ctx._introOverlay = nil
+			end
+			if ctx._introController == controller then
+				ctx._introController = nil
+			end
+			if reveal and not ctx._destroyed and not ctx._introCancelled then
+				env.Finish()
+			end
+		end
+		function controller:Cancel()
+			finish(false)
+		end
+		function controller:Skip()
+			finish(true)
+		end
+		ctx._introController = controller
+		ctx._introOverlay = overlay
+		ctx._introCancelled = false
+		table.insert(
+			connections,
+			overlay.Destroying:Connect(function()
+				finish(false)
+			end)
+		)
+		local planes = {}
+		for index = 1, (cinematic and 4 or 2) do
+			local plane = make(
+				"Frame",
+				{
+					Name = "DepthFold" .. index,
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.new(0.5, (index - 2) * 28, 0.32, index * 5),
+					Size = UDim2.fromOffset(138 - index * 8, 104 - index * 5),
+					Rotation = -16 + index * 5,
+					BackgroundColor3 = palette.Card,
+					BackgroundTransparency = 0.35 + index * 0.1,
+					BorderSizePixel = 0,
+					ZIndex = 251 + index,
+				},
+				composition
+			)
+			make("UICorner", { CornerRadius = UDim.new(0, 6) }, plane)
+			make("UIStroke", { Color = palette.Border, Transparency = 0.45, Thickness = 1 }, plane)
+			table.insert(planes, plane)
+			table.insert(objects, plane)
+		end
+		local emblem = make(
+			"Frame",
+			{
+				Name = "OnrushaEmblem",
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.38),
+				Size = UDim2.fromOffset(88, 80),
+				BackgroundTransparency = 1,
+				Rotation = -12,
+				ZIndex = 257,
+			},
+			composition
+		)
+		local slices = {}
+		for index = 1, 3 do
+			local slice = make(
+				"Frame",
+				{
+					Name = "EmblemSlice" .. index,
+					AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.fromOffset(-35 + index * 38, 50 + index * 12),
+					Size = UDim2.fromOffset(12, 65 - index * 11),
+					Rotation = 26,
+					BackgroundColor3 = palette.Accent,
+					BackgroundTransparency = (index - 1) * 0.12,
+					BorderSizePixel = 0,
+					ZIndex = 258,
+				},
+				emblem
+			)
+			make("UICorner", { CornerRadius = UDim.new(0, 2) }, slice)
+			table.insert(slices, slice)
+			table.insert(objects, slice)
+		end
+		table.insert(objects, emblem)
+		local title = make(
+			"TextLabel",
+			{
+				Text = "ONRUSHA",
+				Position = UDim2.fromOffset(0, 166),
+				Size = UDim2.fromOffset(360, 30),
+				BackgroundTransparency = 1,
+				TextTransparency = 1,
+				Font = Enum.Font.GothamBold,
+				TextSize = 25,
+				TextColor3 = palette.Text,
+				ZIndex = 258,
+			},
+			composition
+		)
+		local subtitle = make(
+			"TextLabel",
+			{
+				Text = "A WORKSPACE THAT MOVES WITH YOU",
+				Position = UDim2.fromOffset(0, 202),
+				Size = UDim2.fromOffset(360, 18),
+				BackgroundTransparency = 1,
+				TextTransparency = 1,
+				Font = Enum.Font.GothamMedium,
+				TextSize = 9,
+				TextColor3 = palette.SecondaryText,
+				ZIndex = 258,
+			},
+			composition
+		)
+		local readiness = make(
+			"TextLabel",
+			{
+				Text = "Preparing interface",
+				Position = UDim2.fromOffset(0, 236),
+				Size = UDim2.fromOffset(360, 28),
+				BackgroundTransparency = 1,
+				Font = Enum.Font.Code,
+				TextSize = 10,
+				TextColor3 = palette.SecondaryText,
+				ZIndex = 258,
+			},
+			composition
+		)
+		local skip = make(
+			"TextButton",
+			{
+				Text = "Skip intro",
+				AnchorPoint = Vector2.new(1, 1),
+				Position = UDim2.new(1, -20, 1, -18),
+				Size = UDim2.fromOffset(90, 28),
+				BackgroundTransparency = 1,
+				TextSize = 11,
+				Font = Enum.Font.GothamMedium,
+				TextColor3 = palette.SecondaryText,
+				ZIndex = 260,
+			},
+			overlay
+		)
+		for _, object in ipairs({ title, subtitle, readiness }) do
+			table.insert(objects, object)
+		end
+		table.insert(
+			connections,
+			skip.Activated:Connect(function()
+				controller:Skip()
+			end)
+		)
+		motion:Play(overlay, 0.18, { GroupTransparency = 0 })
+		local function waitFor(seconds)
+			local elapsed = 0
+			while elapsed < seconds and not controller.Closed and not ctx._destroyed do
+				elapsed = elapsed + task.wait(0.03)
+			end
+			return not controller.Closed and not ctx._destroyed
+		end
+		sequence = motion:Sequence({
+			{
+				Run = function()
+					for index, slice in ipairs(slices) do
+						if not waitFor(cinematic and 0.065 or 0.025) then
+							return
+						end
+						motion:Play(
+							slice,
+							0.32,
+							{ Position = UDim2.fromOffset(18 + (index - 1) * 23, 38), Rotation = 0 }
+						)
+					end
+					motion:Play(emblem, 0.42, { Rotation = 0 })
+					motion:Play(title, 0.3, { TextTransparency = 0, Position = UDim2.fromOffset(0, 160) })
+					motion:Play(subtitle, 0.35, { TextTransparency = 0 })
+				end,
+			},
+			{
+				Run = function()
+					local stages = ctx._bootStages or {}
+					local names = {
+						{ "Interface", "Interface" },
+						{ "Controls", "Built-in controls" },
+						{ "Configs", "Configuration core" },
+						{
+							"Storage",
+							ui.Studio.Storage == "file" and "Verified local journal" or "Session memory",
+						},
+					}
+					for _, stage in ipairs(names) do
+						if not waitFor(cinematic and 0.12 or 0.05) then
+							return
+						end
+						readiness.Text = stage[2] .. (stages[stage[1]] and " / READY" or " / UNAVAILABLE")
+						readiness.TextColor3 = stages[stage[1]] and palette.SecondaryText or palette.Warning
+					end
+					if cinematic then
+						for index, plane in ipairs(planes) do
+							motion:Play(
+								plane,
+								0.35,
+								{
+									Position = UDim2.new(0.5, (index - 2) * 48, 0.36, index * 4),
+									Rotation = (index - 2) * 8,
+									BackgroundTransparency = 0.9,
+								}
+							)
+						end
+					end
+					waitFor(cinematic and 0.18 or 0.06)
+				end,
+			},
+			{
+				Run = function()
+					if controller.Closed then
+						return
+					end
+					readiness.Text = "Opening workspace"
+					motion:Play(
+						emblem,
+						0.3,
+						{ Position = UDim2.fromScale(0.16, 0.18), Size = UDim2.fromOffset(52, 48) }
+					)
+					motion:Play(composition, 0.32, { Position = UDim2.fromScale(0.5, 0.46) })
+					if waitFor(0.22) then
+						motion:Play(overlay, 0.2, { GroupTransparency = 1 })
+						waitFor(0.2)
+					end
+					finish(true)
+				end,
+			},
+		})
+		-- Watchdog also handles an unexpectedly failed/cancelled sequence.
+		task.delay(4, function()
+			if not controller.Closed then
+				finish(true)
+			end
+		end)
+		return controller
+	end
 end
 
 -- ===== INTERNAL MODULE: Core/Shadow =====
@@ -2585,24 +3378,12 @@ __onrusha_modules["Core/Window"] = function()
 		return make("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, parent)
 	end
 	local function themedText(parent, theme, text, size, token, bold)
-		local label = make("TextLabel", { BackgroundTransparency = 1, Text = text or "", Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium, TextSize = (size or 13) + ((size or 13) >= 11 and 2 or 0), TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
+		local label = make("TextLabel", { BackgroundTransparency = 1, Text = text or "", Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium, TextSize = size or 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd }, parent)
 		theme:Bind(label, { TextColor3 = token or "Text" })
 		return label
 	end
 	local function tween(ctx, object, duration, properties)
-        if ctx.Motion then return ctx.Motion:Play(object,duration,properties) end
-		if not ctx.Settings.AnimationsEnabled or ctx.Settings.ReducedMotion then
-			for key, value in pairs(properties) do object[key] = value end
-			return nil
-		end
-		local current = ctx._activeTweens[object]
-		if current then pcall(function() current:Cancel() end) end
-		local info = TweenInfo.new(duration / math.max(0.2, ctx.Settings.AnimationSpeed or 1), Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-		local nextTween = TweenService:Create(object, info, properties)
-		ctx._activeTweens[object] = nextTween
-		nextTween.Completed:Connect(function() if ctx._activeTweens[object] == nextTween then ctx._activeTweens[object] = nil end end)
-		nextTween:Play()
-		return nextTween
+        return ctx.Motion:Play(object,duration,properties)
 	end
 
 	local function safeIcon(icon, name)
@@ -2868,7 +3649,7 @@ __onrusha_modules["Core/Window"] = function()
 			ctx.PageSubtitle.Text = tostring(options.Description or (tab._system and "Personalize your interface" or "Configure features and preferences"))
 			if ctx.Settings.RememberLastTab then ctx._settings.LastTab = tab.Name end
 			page.Position = UDim2.fromOffset(7, 0)
-			tween(ctx, page, 0.18, { Position = UDim2.fromOffset(0, 0) })
+			if ctx.Surface then ctx.Surface.Reveal(ctx,page,make) else tween(ctx, page, 0.18, { Position = UDim2.fromOffset(0, 0) }) end
 		end
 		tab.Select = select
 		tab.SetName = function(self, nextName)
@@ -3675,7 +4456,8 @@ __onrusha_modules["Core/Window"] = function()
 		local hudVisibilityToken = 0
 		local hudTargetVisible = false
 		local function cancelHudVisibilityTween()
-			if hudVisibilityTween then pcall(function() hudVisibilityTween:Cancel() end); hudVisibilityTween = nil end
+			if hudVisibilityTween then ctx.Motion:Cancel(hudRoot); hudVisibilityTween = nil end
+            ctx.Motion:Cancel(hudScale)
 		end
 		ctx.UpdateHUDVisibility = function()
 			local shouldShow = ctx._settings.HUDEnabled ~= false and not ui.IsOpen and not ctx._destroyed and (not ctx._keyGateEnabled or ctx._keyUnlocked == true)
@@ -3698,14 +4480,8 @@ __onrusha_modules["Core/Window"] = function()
 					return
 				end
 				if hudRoot.GroupTransparency >= 0.99 then hudScale.Scale = 0.965 end
-				local fade = TweenService:Create(hudRoot, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 })
-				hudVisibilityTween = fade
-				if hudScale then
-					local scaleTween = TweenService:Create(hudScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
-					scaleTween:Play()
-				end
-				fade.Completed:Connect(function() if token == hudVisibilityToken and hudVisibilityTween == fade then hudVisibilityTween = nil end end)
-				fade:Play()
+				hudVisibilityTween = ctx.Motion:Play(hudRoot, 0.24, { GroupTransparency = 0 }, Enum.EasingStyle.Quint)
+                if hudScale then ctx.Motion:Play(hudScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back) end
 			else
 				if not hudRoot.Visible then
 					hudParticleLayer.Visible = false
@@ -3719,17 +4495,16 @@ __onrusha_modules["Core/Window"] = function()
 					if hudActiveFunctions then hudActiveFunctions.Visible = false end
 					return
 				end
-				local fade = TweenService:Create(hudRoot, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { GroupTransparency = 1 })
-				hudVisibilityTween = fade
-				fade.Completed:Connect(function(state)
-					if state == Enum.PlaybackState.Completed and token == hudVisibilityToken and not hudTargetVisible then
-						hudRoot.Visible = false
-						hudParticleLayer.Visible = false
-						if hudActiveFunctions then hudActiveFunctions.Visible = false end
-						hudVisibilityTween = nil
-					end
-				end)
-				fade:Play()
+				local fade = ctx.Motion:Play(hudRoot, 0.16, { GroupTransparency = 1 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+                hudVisibilityTween = fade
+                local function hide()
+                    if token ~= hudVisibilityToken or hudTargetVisible or ctx._destroyed then return end
+                    hudRoot.Visible = false
+                    hudParticleLayer.Visible = false
+                    if hudActiveFunctions then hudActiveFunctions.Visible = false end
+                    hudVisibilityTween = nil
+                end
+                if fade then fade.Completed:Once(hide) else hide() end
 			end
 		end
 		cleanup:Add(function() cancelHudVisibilityTween() end)
@@ -4073,9 +4848,26 @@ __onrusha_modules["Core/Window"] = function()
         end
 		local player = Players.LocalPlayer
 		assert(player, "Onrusha must be created from a client LocalScript")
-		local playerGui = game:GetService("CoreGui"):FindFirstChild("RobloxGui")
-		assert(playerGui, "[Onrusha] CoreGui.RobloxGui unavailable")
-		local cleanup = Cleanup.new()
+		local playerGui
+        for _,environment in ipairs(executorEnvironments()) do
+            if typeof(environment.gethui)=="function" then
+                local ok,parent=pcall(environment.gethui)
+                if ok and typeof(parent)=="Instance" then playerGui=parent;break end
+            end
+        end
+        if not playerGui then
+            local ok,parent=pcall(function()
+                local core=game:GetService("CoreGui")
+                return core:FindFirstChild("RobloxGui") or core
+            end)
+            if ok then playerGui=parent end
+        end
+        playerGui=playerGui or player:FindFirstChildOfClass("PlayerGui")
+        assert(playerGui,"[Onrusha] No writable GUI container is available")
+		local runtimeEnvironment=executorEnvironments()[1]
+        local previousUI=runtimeEnvironment and runtimeEnvironment.__OnrushaActiveUI
+        if type(previousUI)=="table" and type(previousUI.Destroy)=="function" then pcall(previousUI.Destroy,previousUI) end
+        local cleanup = Cleanup.new()
 		local theme = ThemeManager.new(options.Theme or "Studio")
 		local ctx = {
 			Cleanup = Cleanup, Theme = theme, _cleanup = cleanup, _activeTweens = {}, _components = {}, _tabs = {}, _tabByName = {}, _tabCounter = 0,
@@ -4085,7 +4877,9 @@ __onrusha_modules["Core/Window"] = function()
 		}
 
 		ctx.Settings = ctx._settings
-        ctx.Settings.MotionQuality=options.MotionQuality or "Balanced"
+        ctx.Motion = __require("Core/Motion").new(TweenService,function() return ctx.Settings end)
+        ctx.Motion:SetQuality(options.MotionQuality or "Cinematic",options.AdaptiveMotion ~= false)
+        ctx.Settings.MotionQuality=options.MotionQuality or "Cinematic"
         ctx._bootStages={Interface=true,Controls=false,Configs=false,Storage=false}
 		__W.validInterfaceStyles = { Classic = true, Rounded = true, Glass = true, Neon = true, Minimal = true, Cards = true }
 		if not __W.validInterfaceStyles[ctx._settings.InterfaceStyle] then ctx._settings.InterfaceStyle = "Rounded" end
@@ -4132,7 +4926,7 @@ __onrusha_modules["Core/Window"] = function()
 		__W.effectLayer = make("Frame", { Name = "BackgroundEffects", BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1), ClipsDescendants = true, ZIndex = 1 }, window)
 		__W.seasonalLayer = make("Frame", { Name = "SeasonalDecorations", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ClipsDescendants = true, ZIndex = 6 }, window)
 		ctx.SeasonalLayer = __W.seasonalLayer
-		ctx.Theme:Bind(window, { BackgroundColor3 = "Background" }); corner(window, 18)
+		ctx.Theme:Bind(window, { BackgroundColor3 = "Background" }); corner(window, __require("Core/Surface").Tokens.WindowRadius)
 		__W.outerStroke = make("UIStroke", { Thickness = 1, Transparency = 0.1 }, window); ctx.Theme:Bind(__W.outerStroke, { Color = "Border" })
 		__W.uiScale = make("UIScale", { Scale = ctx._scale }, window)
 		local sizeConstraint = make("UISizeConstraint", { MinSize = Vector2.new(700, 460), MaxSize = Vector2.new(1280, 900) }, window)
@@ -4145,7 +4939,7 @@ __onrusha_modules["Core/Window"] = function()
 		ctx.WindowResizeHandle = __W.resizeHandle
 
 		__W.sidebar = make("Frame", { Name = "Sidebar", Size = UDim2.new(0.245, 0, 1, 0), BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 2 }, window)
-		ctx.Theme:Bind(__W.sidebar, { BackgroundColor3 = "Sidebar" }); corner(__W.sidebar, 18)
+		ctx.Theme:Bind(__W.sidebar, { BackgroundColor3 = "Sidebar" }); corner(__W.sidebar, __require("Core/Surface").Tokens.WindowRadius)
 		__W.sidebarFill = make("Frame", { Name = "SidebarRightFill", Position = UDim2.new(1, -14, 0, 0), Size = UDim2.new(0, 14, 1, 0), BorderSizePixel = 0, BackgroundTransparency = 0, ZIndex = 2 }, __W.sidebar)
 		ctx.Theme:Bind(__W.sidebarFill, { BackgroundColor3 = "Sidebar" })
 		__W.divider = make("Frame", { Position = UDim2.new(0.245, 0, 0, 0), Size = UDim2.new(0, 1, 1, 0), BorderSizePixel = 0, ZIndex = 3 }, window); ctx.Theme:Bind(__W.divider, { BackgroundColor3 = "Border" })
@@ -4268,7 +5062,7 @@ __onrusha_modules["Core/Window"] = function()
 			ctx.Theme:Bind(overlay, { BackgroundColor3 = "Background" })
 			local overlaycorner = corner(overlay, 12)
 			local panel = make("Frame", { Name = "CloseConfirmPanel", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(360, 182), BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 71 }, overlay)
-			ctx.Theme:Bind(panel, { BackgroundColor3 = "Card" }); corner(panel, 12)
+			ctx.Theme:Bind(panel, { BackgroundColor3 = "Card" }); corner(panel, __require("Core/Surface").Tokens.PanelRadius)
 			local panelStroke = make("UIStroke", { Thickness = 1, Transparency = 0.2 }, panel); ctx.Theme:Bind(panelStroke, { Color = "Border" })
 			local accentLine = make("Frame", { Name = "ConfirmAccent", Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 2), BorderSizePixel = 0, ZIndex = 72 }, panel); ctx.Theme:Bind(accentLine, { BackgroundColor3 = "Accent" }); corner(accentLine, 2)
 			local title = themedText(panel, ctx.Theme, "Close Onrusha?", 17, "Text", true)
@@ -4795,9 +5589,8 @@ __onrusha_modules["Core/Window"] = function()
 			return __W.transientFxPool.CreateWindowParticleSlot()
 		end
 		function __W.transientFxPool.Tween(slot, instance, duration, style, properties)
-			local activeTween = TweenService:Create(instance, TweenInfo.new(duration, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), properties)
-			table.insert(slot.Tweens, activeTween)
-			activeTween:Play()
+			local activeTween = ctx.Motion:Play(instance, duration, properties, style)
+            if activeTween then table.insert(slot.Tweens, activeTween) end
 			return activeTween
 		end
 		function __W.spawnWindowEdgeParticle()
@@ -4874,7 +5667,7 @@ __onrusha_modules["Core/Window"] = function()
 				__W.transientFxPool.Tween(slot, slot.TrailStroke, duration, Enum.EasingStyle.Quad, { Transparency = 1 })
 			else trail.Visible = false end
 			local doneConnection
-			doneConnection = particleTween.Completed:Connect(function(state)
+			local function releaseParticle()
 				if doneConnection then doneConnection:Disconnect() end
 				if slot.Token ~= token then return end
 				particle.Visible = false
@@ -4883,7 +5676,8 @@ __onrusha_modules["Core/Window"] = function()
 				slot.Busy = false
 				__W.activeWindowParticleCount = math.max(0, __W.activeWindowParticleCount - 1)
 				table.clear(slot.Tweens)
-			end)
+            end
+            if particleTween then doneConnection = particleTween.Completed:Connect(releaseParticle) else releaseParticle() end
 		end
 		function ctx.StopWindowParticles()
 			__W.windowParticleGeneration += 1
@@ -5130,20 +5924,15 @@ __onrusha_modules["Core/Window"] = function()
 				window.Rotation = 0
 				local effectiveScale = ctx._scale * (ctx._viewportScale or 1)
 				local destination = ctx._restPosition or UDim2.fromScale(0.5, 0.5)
-				local firstPresentation = not ctx._hasPresented
 				local fromPosition = UDim2.new(destination.X.Scale, destination.X.Offset, destination.Y.Scale + 0.012, destination.Y.Offset + 6)
 				ctx._hasPresented = true
 				__W.uiScale.Scale = effectiveScale * 0.97
 				window.Position = fromPosition
 				window.Rotation = 0
 				window.BackgroundTransparency = ctx._settings.InterfaceStyle == "Glass" and math.max(ctx._backgroundTransparency, 0.20) or 0
-				if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion then
-					local scaleTween = TweenService:Create(__W.uiScale, TweenInfo.new(0.32 / math.max(0.2, ctx._settings.AnimationSpeed or 1), Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = effectiveScale })
-					local moveTween = TweenService:Create(window, TweenInfo.new(0.30 / math.max(0.2, ctx._settings.AnimationSpeed or 1), Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = destination, Rotation = 0 })
-					ctx._activeTweens[__W.uiScale] = scaleTween; ctx._activeTweens[window] = moveTween
-					scaleTween.Completed:Connect(function() if ctx._activeTweens[__W.uiScale] == scaleTween then ctx._activeTweens[__W.uiScale] = nil end end)
-					moveTween.Completed:Connect(function() if ctx._activeTweens[window] == moveTween then ctx._activeTweens[window] = nil end end)
-					scaleTween:Play(); moveTween:Play()
+				if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion and ctx.Motion.Quality~="Minimal" then
+                    ctx.Motion:Play(__W.uiScale,.32,{Scale=effectiveScale},Enum.EasingStyle.Quint)
+                    ctx.Motion:Play(window,.3,{Position=destination,Rotation=0},Enum.EasingStyle.Quint)
 				else
 					__W.uiScale.Scale = effectiveScale; window.Position = destination; window.Rotation = 0; window.BackgroundTransparency = ctx._settings.InterfaceStyle == "Glass" and math.max(ctx._backgroundTransparency, 0.20) or 0
 				end
@@ -5166,7 +5955,6 @@ __onrusha_modules["Core/Window"] = function()
 				__W.stopMenuMouseAccess()
 				local current = window.Position
 				ctx._restPosition = current
-				local destination = UDim2.fromScale(0.5, 0.5)
 				local finalScale = math.max(0.001, ctx._scale * (ctx._viewportScale or 1) * 0.88)
 				local function finishClose()
 					if ctx._destroyed or ui.IsOpen or ctx._transitionId ~= transitionId then return end
@@ -5177,23 +5965,17 @@ __onrusha_modules["Core/Window"] = function()
 					window.BackgroundTransparency = ctx._settings.InterfaceStyle == "Glass" and math.max(ctx._backgroundTransparency, 0.20) or 0
 					__W.updateMobileOpenButton()
 				end
-				if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion then
+				if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion and ctx.Motion.Quality~="Minimal" then
 					for _, object in ipairs({ __W.uiScale, window }) do
 						local active = ctx._activeTweens[object]
 						if active then pcall(function() active:Cancel() end) end
 					end
-					local duration = 0.38 / math.max(0.2, ctx._settings.AnimationSpeed or 1)
-					__W.setClosingDetailStrokes(true, 0.38)
-					local scaleTween = TweenService:Create(__W.uiScale, TweenInfo.new(duration, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { Scale = finalScale })
-					local exitPosition = UDim2.new(current.X.Scale, current.X.Offset, current.Y.Scale + 0.025, current.Y.Offset + 12)
-					local hideTween = TweenService:Create(window, TweenInfo.new(duration, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { Position = exitPosition, Rotation = 1.1 })
-					ctx._activeTweens[__W.uiScale] = scaleTween; ctx._activeTweens[window] = hideTween
-					scaleTween.Completed:Connect(function() if ctx._activeTweens[__W.uiScale] == scaleTween then ctx._activeTweens[__W.uiScale] = nil end end)
-					hideTween.Completed:Connect(function(state)
-						if ctx._activeTweens[window] == hideTween then ctx._activeTweens[window] = nil end
-						if state == Enum.PlaybackState.Completed then finishClose() end
-					end)
-					scaleTween:Play(); hideTween:Play()
+                    local duration=ctx.Motion.Quality=="Cinematic" and .32 or .18
+                    __W.setClosingDetailStrokes(true,duration)
+                    local exitPosition=UDim2.new(current.X.Scale,current.X.Offset,current.Y.Scale+.015,current.Y.Offset+8)
+                    ctx.Motion:Play(__W.uiScale,duration,{Scale=finalScale})
+                    ctx.Motion:Play(window,duration,{Position=exitPosition,Rotation=ctx.Motion.Quality=="Cinematic" and .65 or 0})
+                    task.delay(duration/math.max(.2,ctx._settings.AnimationSpeed or 1)+.03,finishClose)
 				else
 					finishClose()
 				end
@@ -5358,21 +6140,23 @@ __onrusha_modules["Core/Window"] = function()
 				toast:Destroy()
 				return
 			end
-			local exitTween = TweenService:Create(toast, TweenInfo.new(0.19, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {
+			local exitTween = ctx.Motion:Play(toast, 0.19, {
 				Position = UDim2.new(1, (toast.Size.X.Offset + 28), toast.Position.Y.Scale, toast.Position.Y.Offset),
 				BackgroundTransparency = 1,
-			})
+            }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
 			for _, descendant in ipairs(toast:GetDescendants()) do
 				if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-					pcall(function() TweenService:Create(descendant, TweenInfo.new(0.13), { TextTransparency = 1, BackgroundTransparency = 1 }):Play() end)
+					pcall(function() ctx.Motion:Play(descendant, 0.13, { TextTransparency = 1, BackgroundTransparency = 1 }) end)
 				elseif descendant:IsA("Frame") then
-					pcall(function() TweenService:Create(descendant, TweenInfo.new(0.13), { BackgroundTransparency = 1 }):Play() end)
+					pcall(function() ctx.Motion:Play(descendant, 0.13, { BackgroundTransparency = 1 }) end)
 				elseif descendant:IsA("UIStroke") then
-					pcall(function() TweenService:Create(descendant, TweenInfo.new(0.13), { Transparency = 1 }):Play() end)
+					pcall(function() ctx.Motion:Play(descendant, 0.13, { Transparency = 1 }) end)
 				end
 			end
-			exitTween.Completed:Connect(function() if toast and toast.Parent then toast:Destroy() end end)
-			exitTween:Play()
+			local function removeToast()
+                if toast and toast.Parent then toast:Destroy() end
+            end
+            if exitTween then exitTween.Completed:Once(removeToast) else removeToast() end
 		end
 		function ui.Notify(first, second)
 			local config = first == ui and second or first
@@ -5389,7 +6173,7 @@ __onrusha_modules["Core/Window"] = function()
 			local toast = make("Frame", { Name = "Notification", BackgroundTransparency = 0.025, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, toastWidth + 26, 1, -16), Size = UDim2.fromOffset(toastWidth, toastHeight), ClipsDescendants = true, ZIndex = 80 }, screenGui)
 			toast:SetAttribute("ToastHeight", toastHeight)
 			theme:Bind(toast, { BackgroundColor3 = "Card" })
-			corner(toast, 12)
+			corner(toast, __require("Core/Surface").Tokens.PanelRadius)
 			local borderFrame = make("Frame", { Name = "InsetBorder", Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 81 }, toast)
 			corner(borderFrame, 11)
 			local border = make("UIStroke", { Thickness = 1, Transparency = 0.22 }, borderFrame)
@@ -5436,8 +6220,8 @@ __onrusha_modules["Core/Window"] = function()
 			__W.refreshNotifications()
 			if not config._NoSound and ctx.PlaySound then ctx.PlaySound("Notification") end
 			local duration = math.clamp(tonumber(config.Duration) or 3, 0.7, 20)
-			local progressTween = TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = UDim2.new(0, 0, 1, 0) })
-			progressTween:Play()
+			ctx.Motion:Play(progressFill, duration, { Size = UDim2.new(0, 0, 1, 0) }, Enum.EasingStyle.Linear, nil, true)
+            toast.Destroying:Connect(function() ctx.Motion:Cancel(progressFill) end)
 			dismissButton.Activated:Connect(function() __W.dismissNotification(toast, false) end)
 			dismissButton.MouseEnter:Connect(function() if toast.Parent then tween(ctx, dismissButton, 0.1, { BackgroundColor3 = theme:Get().Hover }); tween(ctx, dismissStroke, 0.1, { Transparency = 0.3 }) end end)
 			dismissButton.MouseLeave:Connect(function() if toast.Parent then tween(ctx, dismissButton, 0.1, { BackgroundColor3 = theme:Get().Card }); tween(ctx, dismissStroke, 0.1, { Transparency = 0.7 }) end end)
@@ -6056,8 +6840,8 @@ __onrusha_modules["Core/Window"] = function()
 			frameCleanup:Add(closeButton.MouseLeave:Connect(function() tween(ctx, closeButton, 0.12, { BackgroundColor3 = theme:Get().Hover, TextColor3 = theme:Get().SecondaryText }) end))
 			frameCleanup:Add(closeButton.Activated:Connect(function()
 				if not panel.Parent then return end
-				TweenService:Create(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
-				TweenService:Create(panelScale, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { Scale = 0.96 }):Play()
+				ctx.Motion:Play(panel, 0.16, { GroupTransparency = 1 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+				ctx.Motion:Play(panelScale, 0.16, { Scale = 0.96 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 				task.delay(0.17, function() if panel.Parent then panel.Visible = false end end)
 			end))
 			function api:SetVisible(value)
@@ -6066,13 +6850,13 @@ __onrusha_modules["Core/Window"] = function()
 					panel.Visible = true
 					if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion then
 						panel.GroupTransparency = 1; panelScale.Scale = 0.94
-						TweenService:Create(panel, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { GroupTransparency = 0 }):Play()
-						TweenService:Create(panelScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+						ctx.Motion:Play(panel, 0.24, { GroupTransparency = 0 }, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+						ctx.Motion:Play(panelScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 					else panel.GroupTransparency = 0; panelScale.Scale = 1 end
 				else
 					if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion and panel.Visible then
-						TweenService:Create(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { GroupTransparency = 1 }):Play()
-						TweenService:Create(panelScale, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), { Scale = 0.96 }):Play()
+						ctx.Motion:Play(panel, 0.16, { GroupTransparency = 1 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+						ctx.Motion:Play(panelScale, 0.16, { Scale = 0.96 }, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
 						task.delay(0.17, function() if panel.Parent then panel.Visible = false end end)
 					else panel.Visible = false; panel.GroupTransparency = 1 end
 				end
@@ -6570,24 +7354,28 @@ __onrusha_modules["Core/Window"] = function()
 		ui.IsOpen = false
 		window.Visible = false
 		ctx.Configs = ConfigManager.new(ui)
-        ctx.Motion = __require("Core/Motion").new(TweenService,function() return ctx.Settings end)
         ctx.Motion.OnQuality = function(quality)
-            ctx._settings.MotionQuality=quality
-            if quality=="Minimal" then
-                if not ctx._motionMinimal then ctx._beforeMotionLowPerformance=ctx._settings.LowPerformance;ctx._motionMinimal=true end
-                ctx._settings.LowPerformance=true
-            elseif ctx._motionMinimal then ctx._settings.LowPerformance=ctx._beforeMotionLowPerformance==true;ctx._motionMinimal=false end
-            if ctx.Effects then
-                ctx.Effects:SetReducedMotion(quality == "Minimal" or ctx._settings.ReducedMotion == true or ctx._settings.LowPerformance == true)
-            end
-            if quality=="Minimal" and ctx.StopWindowParticles then ctx.StopWindowParticles() end
-            if ctx.WindowShadow then ctx.WindowShadow.Enabled=quality~="Minimal" and ctx._settings.UIShadowEnabled~=false end
-            ctx._settings.MotionQuality=quality
+            __require("Core/Surface").ApplyQuality(ctx,quality)
         end
         function ui:SetMotionQuality(quality,automatic) return ctx.Motion:SetQuality(quality,automatic) end
         function ui:GetMotionQuality() return ctx.Motion.Quality,ctx.Motion.Auto end
-        ui:SetMotionQuality(options.MotionQuality or "Balanced",options.AdaptiveMotion ~= false)
-        cleanup:Add(function() ctx.Motion:Destroy() end)
+        ui:SetMotionQuality(options.MotionQuality or "Cinematic",options.AdaptiveMotion ~= false)
+        cleanup:Add(function() if ctx._introController then ctx._introController:Cancel() end;ctx.Motion:Destroy() end)
+        ctx.Surface=__require("Core/Surface")
+        ctx._depthPlanes=ctx.Surface.Depth(ctx,window,make,cleanup)
+        ctx.Assets=__require("Core/Assets").new(game:GetService("ContentProvider"))
+        cleanup:Add(function()ctx.Assets:Destroy()end)
+        ctx.Assets:Warm(__W.hubImage,ctx.Motion.Quality)
+        local compact=make("TextButton",{Name="SidebarToggle",Text="",Position=UDim2.fromOffset(8,8),Size=UDim2.fromOffset(24,22),BackgroundTransparency=1,BorderSizePixel=0,ZIndex=30},__W.sidebar)
+        for index=1,3 do
+            local line=make("Frame",{Position=UDim2.fromOffset(5,5+index*4),Size=UDim2.fromOffset(index==2 and 9 or 14,1),BorderSizePixel=0,ZIndex=31},compact)
+            theme:Bind(line,{BackgroundColor3="SecondaryText"})
+        end
+        cleanup:Add(compact.Activated:Connect(function()
+            local control=ctx._components["system.compact"]
+            if control then control:Set(not control:Get()) end
+        end))
+        ctx.Surface.Interactive(ctx,compact,cleanup,make)
         ui.Studio = __require("Core/ConfigStudio").new(ui, ctx.Configs, game:GetService("HttpService"), executorEnvironments())
         ;(function()
             local prefs=ui.Studio.Preferences
@@ -6613,6 +7401,14 @@ __onrusha_modules["Core/Window"] = function()
         end)()
         ctx._bootStages.Configs=true; ctx._bootStages.Storage=true
         function ui:ConfigReady() return self.Studio:Ready(game.PlaceId) end
+        function ui:BindConfigRuntime(spec)
+            if type(spec) ~= "table" then return false, "Expected a trusted runtime binding." end
+            if spec.PlaceId ~= game.PlaceId then return false, "Binding targets a different game." end
+            local bound, failure = self.Studio:BindRuntime(spec)
+            if not bound then return false, failure end
+            local applied, message = self:ConfigReady()
+            return true, applied, message
+        end
 		ctx.RefreshKeybinds = function()
 			table.clear(ctx._keybinds)
 			for _, component in pairs(ctx._components) do if component._triggerKey and component._triggerKey ~= Enum.KeyCode.Unknown then table.insert(ctx._keybinds, component) end end
@@ -7120,7 +7916,7 @@ __onrusha_modules["Core/Window"] = function()
         local configPublishTitle = themedText(configPanel, theme, "SAVE & PUBLISH", 11, "Accent", true); configPublishTitle.Position = UDim2.new(0, 20, 1, -119); configPublishTitle.Size = UDim2.fromOffset(200, 19); configPublishTitle.ZIndex = 141
         local configName = configInput("PublishName", "Config name", 0, 250); configName.Position = UDim2.new(0, 20, 1, -94)
         local configDescription = configInput("PublishDescription", "Description", 0, 250, 278); configDescription.Position = UDim2.new(0, 278, 1, -94)
-        local configPublish = make("TextButton", { Text = "Publish for review", Position = UDim2.new(0, 20, 1, -51), Size = UDim2.new(1, -40, 0, 34), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 142 }, configPanel); theme:Bind(configPublish, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(configPublish, 8)
+        local configPublish = make("TextButton", { Text = "Copy JSON & publish on website", Position = UDim2.new(0, 20, 1, -51), Size = UDim2.new(1, -40, 0, 34), Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 142 }, configPanel); theme:Bind(configPublish, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(configPublish, 8)
         local diffOverlay = make("Frame", { Name = "ConfigDiffPreview", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(9, 10, 15), BackgroundTransparency = 0.02, Visible = false, Active = true, ZIndex = 150 }, configPanel)
         local diffHeading = themedText(diffOverlay, theme, "REVIEW CHANGES", 16, "Text", true); diffHeading.Position = UDim2.fromOffset(20, 16); diffHeading.Size = UDim2.new(1, -40, 0, 25); diffHeading.ZIndex = 151
         local diffSubtitle = themedText(diffOverlay, theme, "Nothing will change until you confirm.", 11, "SecondaryText", false); diffSubtitle.Position = UDim2.fromOffset(20, 43); diffSubtitle.Size = UDim2.new(1, -40, 0, 20); diffSubtitle.ZIndex = 151
@@ -7296,6 +8092,8 @@ __onrusha_modules["Core/Window"] = function()
             end })
         end
         Window._activeUI = ui
+        if runtimeEnvironment then runtimeEnvironment.__OnrushaActiveUI=ui end
+        cleanup:Add(function()if runtimeEnvironment and runtimeEnvironment.__OnrushaActiveUI==ui then runtimeEnvironment.__OnrushaActiveUI=nil end end)
         task.spawn(function()
             local ok, err = xpcall(ctx.PlayOnrushaLoading, (debug and type(debug.traceback) == "function") and debug.traceback or tostring)
             if not ok then
@@ -7322,7 +8120,6 @@ end
 
 -- ===== INTERNAL MODULE: Components/Controls =====
 __onrusha_modules["Components/Controls"] = function()
-	local TweenService = game:GetService("TweenService")
 	local UserInputService = game:GetService("UserInputService")
 	local RunService = game:GetService("RunService")
 	local Signal = __require("Core/Signal")
@@ -7364,19 +8161,7 @@ __onrusha_modules["Components/Controls"] = function()
 	end
 
 	local function play(ctx, instance, info, goal)
-        if ctx.Motion then return ctx.Motion:Play(instance,info or 0.16,goal) end
-		if not ctx.Settings.AnimationsEnabled or ctx.Settings.ReducedMotion then
-			for key, value in pairs(goal) do instance[key] = value end
-			return nil
-		end
-		ctx._activeTweens = ctx._activeTweens or {}
-		local previous = ctx._activeTweens[instance]
-		if previous then pcall(function() previous:Cancel() end) end
-		local tween = TweenService:Create(instance, TweenInfo.new((info or 0.16) / math.max(0.2, ctx.Settings.AnimationSpeed or 1), Enum.EasingStyle.Quart, Enum.EasingDirection.Out), goal)
-		ctx._activeTweens[instance] = tween
-		tween.Completed:Connect(function() if ctx._activeTweens[instance] == tween then ctx._activeTweens[instance] = nil end end)
-		tween:Play()
-		return tween
+        return ctx.Motion:Play(instance,info or 0.16,goal)
 	end
 
 	local function relativeLuminance(color)
@@ -7478,7 +8263,7 @@ __onrusha_modules["Components/Controls"] = function()
 			LayoutOrder = order, ClipsDescendants = false,
 		}, parent)
 		ctx.Theme:Bind(card, { BackgroundColor3 = "Card" })
-		corner(card, ctx.Settings.CompactMode and 8 or 12)
+		corner(card, __require("Core/Surface").Tokens.CardRadius)
 		local cardStroke = stroke(card, ctx)
 		local cardShadowOk, cardShadow = pcall(function()
 			local item = __require("Core/Shadow").new(ctx); item.Name = "CardShadow"; item.BlurRadius = UDim.new(0, 11); item.Color = Color3.fromRGB(0, 0, 0); item.Offset = UDim2.fromOffset(0, 3); item.Spread = UDim2.fromOffset(1, 2); item.Transparency = 0.68; item.Parent = card; return item
@@ -9300,7 +10085,8 @@ __onrusha_modules["Components/Controls"] = function()
 		end
 		if kind == "Paragraph" or kind == "Image" then component.DescriptionLabel = nil end
 		component:SetDescriptionVisible(ctx.Settings.ShowDescriptions ~= false)
-		ctx._components[id] = component
+		if ctx.Motion then __require("Core/Surface").Interactive(ctx,card,component._maid,make) end
+        ctx._components[id] = component
 		table.insert(scope._components, component)
 		if component._triggerKey and ctx.RefreshKeybinds then ctx:RefreshKeybinds() end
 		if ctx._tabByName and scope._name then component._tabName = scope._tab and scope._tab.Name or scope._tabName or scope._name end
