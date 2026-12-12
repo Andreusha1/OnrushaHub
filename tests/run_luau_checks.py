@@ -18,6 +18,9 @@ with tempfile.TemporaryDirectory() as directory:
     test.write_text(spec.replace("-- PRODUCTION_MODULE", source[start:end]), encoding="utf-8")
     subprocess.run([str(binary / ("luau" + ext)), str(test)], check=True)
     studio_spec = (Path(__file__).parent / "config_studio.spec.luau").read_text(encoding="utf-8")
+    bridge_start = source.index("function ui:ConfigReady()")
+    bridge_end = source.index("ctx.RefreshKeybinds = function()", bridge_start)
+    studio_spec = studio_spec.replace("-- PUBLIC_READY_BRIDGE", source[bridge_start:bridge_end])
     test.write_text(studio_spec.replace("-- PRODUCTION_MODULE", source[start:end]), encoding="utf-8")
     subprocess.run([str(binary / ("luau" + ext)), str(test)], check=True)
 assert 'Name = "Config Library"' not in source, "Duplicate configuration tab returned"
