@@ -4578,8 +4578,8 @@ __onrusha_modules["Core/Window"] = function()
 		end
 		local player = Players.LocalPlayer
 		assert(player, "Onrusha must be created from a client LocalScript")
-		local playerGui = player:WaitForChild("PlayerGui", 10)
-		assert(playerGui, "[Onrusha] PlayerGui unavailable")
+		local coreGui = game:GetService("CoreGui")
+		assert(coreGui, "[Onrusha] CoreGui unavailable")
 		local cleanup = Cleanup.new()
 		local theme = ThemeManager.new(options.Theme or "Studio")
 		local ctx = {
@@ -4609,7 +4609,7 @@ __onrusha_modules["Core/Window"] = function()
 			return math.clamp(value, 0, 1)
 		end
 		ctx._backgroundTransparency = __W.safeTransparency(options.BackgroundTransparency, 0.05)
-		local screenGui = make("ScreenGui", { Name = tostring(options.Name or "Onrusha") .. "UI", ResetOnSpawn = false, IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = tonumber(options.DisplayOrder) or 20 }, playerGui)
+		local screenGui = make("ScreenGui", { Name = tostring(options.Name or "Onrusha") .. "UI", ResetOnSpawn = false, IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = tonumber(options.DisplayOrder) or 20 }, coreGui)
 		ctx.ScreenGui = screenGui; cleanup:Add(screenGui); cleanup:Add(function() theme:Destroy() end)
 		__W.audioService = game:GetService("SoundService")
 		__W.interfaceAudio = make("Folder", { Name = "OnrushaAudio" }, screenGui)
@@ -10836,7 +10836,7 @@ return function(ui, ctx, make)
 			end)
 			return
 		end
-		local host = me:FindFirstChildOfClass("PlayerGui")
+		local host = screen.Parent
 		if not host then return end
 		local billboard = make("BillboardGui", {
 			Name = "OnrushaSelectedPlayerPlate", Adornee = anchor, AlwaysOnTop = true,
