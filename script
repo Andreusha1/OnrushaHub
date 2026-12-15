@@ -10589,6 +10589,7 @@ return function(ui, ctx, make)
 			animate(glyph,{ImageColor3=name == page and c.Text or c.SecondaryText},0.18)
 		end
 	end
+	local dockLogo = "rbxassetid://139616299198039"
 	local function drawDock()
 		dismiss()
 		wipe(dock)
@@ -10601,21 +10602,15 @@ return function(ui, ctx, make)
 		root.Size = dock.node.Size
 		dock.grip.Visible = not compact
 		if not compact then
-			local logo = icon(root, 1, c.Text, 16, 13)
-			local brand = make("ImageLabel", {
+			make("ImageLabel", {
 				Name = "Brand",
-				Image = ctx._options and ctx._options.HubImage or "rbxassetid://139616299198039",
+				Image = dockLogo,
+				BorderSizePixel = 0,
 				Size = offset(28, 28),
 				Position = offset(12, 9),
 				BackgroundTransparency = 1,
 				ScaleType = Enum.ScaleType.Fit,
 			}, root)
-			local function fallback()
-				logo.Visible = not brand.IsLoaded
-			end
-			brand:GetPropertyChangedSignal("IsLoaded"):Connect(fallback)
-			fallback()
-			rule(root, 12, 44, 28)
 			rule(root, 12, 427, 28)
 		end
 		dock.buttons = {}
@@ -13931,6 +13926,7 @@ return function(ui, ctx, make)
 		end
 	end))
 	function api.prepare(add)
+		add(dockLogo)
 		for _, set in ipairs({ icons, symbols }) do
 			for _, id in pairs(set) do
 				add("rbxassetid://" .. id)
