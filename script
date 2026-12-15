@@ -4139,7 +4139,7 @@ __onrusha_modules["Core/Window"] = function()
 			if hudVisibilityTween then pcall(function() hudVisibilityTween:Cancel() end); hudVisibilityTween = nil end
 		end
 		ctx.UpdateHUDVisibility = function()
-			local shouldShow = ctx._settings.HUDEnabled ~= false and not ctx._introOverlay and not ui.IsOpen and not ctx._menuTransitioning and not ctx._destroyed and (not ctx._keyGateEnabled or ctx._keyUnlocked == true)
+			local shouldShow = not ctx._phoneOnly and ctx._settings.HUDEnabled ~= false and not ctx._introOverlay and not ui.IsOpen and not ctx._menuTransitioning and not ctx._destroyed and (not ctx._keyGateEnabled or ctx._keyUnlocked == true)
 			if shouldShow == hudTargetVisible and ((shouldShow and hudRoot.Visible) or (not shouldShow and not hudRoot.Visible)) then
 				hudParticleLayer.Visible = ctx._settings.HUDParticlesEnabled == true and hudRoot.Visible
 				updateHudSheen()
@@ -4591,6 +4591,16 @@ __onrusha_modules["Core/Window"] = function()
 
 		ctx.Settings = ctx._settings
 		ctx._options = options
+		-- Keep the same UI across rotations and when a mobile keyboard connects.
+		ctx._phoneOnly = UserInputService.TouchEnabled and (not UserInputService.MouseEnabled
+			or (workspace.CurrentCamera and math.min(workspace.CurrentCamera.ViewportSize.X, workspace.CurrentCamera.ViewportSize.Y) < 600))
+		function ctx.PhoneWindow(viewport, scale)
+			local portrait = viewport.Y > viewport.X
+			local width = math.min(portrait and 410 or 500, viewport.X * (portrait and 0.88 or 0.68))
+			local height = math.min(portrait and 474 or 334, viewport.Y * (portrait and 0.66 or 0.74))
+			local zoom = math.min(math.clamp(scale,0.8,0.92), width/388, height/270)
+			return Vector2.new(math.floor(width/zoom),math.floor(height/zoom)), zoom/scale
+		end
 		ctx._menuTransitioning = false
 		ctx._tabTransitionId = 0
 		ctx.Settings.MotionQuality=options.MotionQuality or "Balanced"
@@ -4735,8 +4745,8 @@ __onrusha_modules["Core/Window"] = function()
 		function ctx:RefreshTabSizes()
 			local visibleCount = 0
 			for _, item in ipairs(self._tabs) do if item.Button and item.Button.Visible then visibleCount += 1 end end
-			local horizontal = self._settings.NavigationPosition == "Top" or self._settings.NavigationPosition == "Bottom"
-			local compactTabs = self._settings.CompactMode or self._settings.NavigationDisplay == "IconsOnly" or self._settings.NavigationDisplay == "Letters"
+			local horizontal = not self._phoneOnly and (self._settings.NavigationPosition == "Top" or self._settings.NavigationPosition == "Bottom")
+			local compactTabs = self._phoneOnly or self._settings.CompactMode or self._settings.NavigationDisplay == "IconsOnly" or self._settings.NavigationDisplay == "Letters"
 			local showText = horizontal and self._settings.NavigationDisplay == "IconText" and not self._settings.CompactMode and not self._mobile and not self._compactMobile
 			local height = visibleCount <= 3 and 48 or visibleCount <= 5 and 43 or visibleCount <= 8 and 37 or 33
 			for _, item in ipairs(self._tabs) do
@@ -4835,7 +4845,7 @@ __onrusha_modules["Core/Window"] = function()
 				RunService.Heartbeat:Wait()
 				ctx._navCanvasUpdatePending = false
 				if ctx._destroyed or not __W.navScroll.Parent then return end
-				local horizontal = ctx._settings.NavigationPosition == "Top" or ctx._settings.NavigationPosition == "Bottom"
+				local horizontal = not ctx._phoneOnly and (ctx._settings.NavigationPosition == "Top" or ctx._settings.NavigationPosition == "Bottom")
 				local content = __W.navLayout.AbsoluteContentSize
 				local desired = horizontal
 					and UDim2.new(0, math.max(content.X, __W.navScroll.AbsoluteSize.X), 0, 0)
@@ -4847,7 +4857,7 @@ __onrusha_modules["Core/Window"] = function()
 			local compact = ctx._settings.CompactMode == true or ctx._settings.NavigationDisplay == "IconsOnly"
 			local mobile = ctx._mobile == true
 			local compactMobile = ctx._compactMobile == true
-			local horizontalNavigation = ctx._settings.NavigationPosition == "Top" or ctx._settings.NavigationPosition == "Bottom"
+			local horizontalNavigation = not ctx._phoneOnly and (ctx._settings.NavigationPosition == "Top" or ctx._settings.NavigationPosition == "Bottom")
 			local visibleTabCount = 0
 			for _, currentTab in ipairs(ctx._tabs) do if currentTab.Button and currentTab.Button.Visible then visibleTabCount += 1 end end
 			local verticalTabHeight = visibleTabCount <= 3 and 48 or visibleTabCount <= 5 and 43 or visibleTabCount <= 8 and 37 or 33
@@ -4938,6 +4948,12 @@ __onrusha_modules["Core/Window"] = function()
 			setDecorationVisible(__W.navCount, not collapsed, 0)
 			setProps(logo, 0.24, { Position = collapsed and UDim2.new(0.5, -20, 0, 3) or UDim2.fromOffset(-3, 0), Size = UDim2.fromOffset(collapsed and 42 or 70, collapsed and 42 or 70) })
 			setProps(__W.navScroll, 0.26, { Position = collapsed and UDim2.new(0, compactMobile and 4 or 8, 0, 58) or UDim2.new(0, 8, 0, 113), Size = UDim2.new(1, compactMobile and -8 or -16, 1, collapsed and -120 or -182) })
+			if ctx._phoneOnly then
+				__W.profileCard.Visible = false
+				__W.brand.Visible = false
+				__W.navLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+				setProps(__W.navScroll,0.2,{Position=UDim2.fromOffset(4,6),Size=UDim2.new(1,-8,1,-12)})
+			end
 			setProps(__W.profileCard, 0.25, { Size = UDim2.new(1, collapsed and -12 or -16, 0, collapsed and 46 or 60), Position = UDim2.new(0, collapsed and 6 or 8, 1, collapsed and -53 or -67) })
 			setProps(__W.avatar, 0.25, { Size = UDim2.fromOffset(collapsed and 36 or 46, collapsed and 36 or 46), Position = collapsed and UDim2.new(0.5, -18, 0.5, -18) or UDim2.fromOffset(6, 7) })
 			__W.profileStatus.Visible = not collapsed
@@ -5033,7 +5049,7 @@ __onrusha_modules["Core/Window"] = function()
 				__W.sidebar.Visible = true
 				__W.divider.Visible = true
 				__W.navLayout.FillDirection = Enum.FillDirection.Vertical
-				__W.navLayout.VerticalAlignment = verticalAlignment
+				__W.navLayout.VerticalAlignment = ctx._phoneOnly and Enum.VerticalAlignment.Top or verticalAlignment
 				__W.navScroll.ScrollingDirection = Enum.ScrollingDirection.Y
 				__W.navScroll.AutomaticCanvasSize = Enum.AutomaticSize.None
 				for _, item in ipairs(ctx._tabs) do
@@ -5048,7 +5064,7 @@ __onrusha_modules["Core/Window"] = function()
 						setProps(item.Button, 0.18, { Size = UDim2.new(1, 0, 0, collapsed and 35 or verticalTabHeight) })
 					end
 				end
-				local verticalDividerTop = mobile and 78 or 55
+				local verticalDividerTop = ctx._phoneOnly and 46 or mobile and 78 or 55
 				local verticalPageTop = verticalDividerTop + 9
 				setProps(__W.topbar, 0.22, { Position = UDim2.fromOffset(15, 8) })
 				setProps(__W.pageDivider, 0.22, { Position = UDim2.new(0, 16, 0, verticalDividerTop) })
@@ -5221,7 +5237,7 @@ __onrusha_modules["Core/Window"] = function()
 		__W.mobileOpenScale = make("UIScale", { Scale = 1 }, __W.mobileOpenButton)
 		local mobileButtonDragInput, mobileButtonDragStart, mobileButtonStartPosition, mobileButtonMoved = nil, nil, nil, false
 		function __W.updateMobileOpenButton()
-			local shouldShow = ctx._keyGateInitialized == true and ctx._settings.HUDEnabled == false and ctx._mobile == true and ui.IsOpen ~= true and window.Visible == false and not ctx._destroyed and (not ctx._keyGateEnabled or ctx._keyUnlocked == true)
+			local shouldShow = ctx._keyGateInitialized == true and (ctx._phoneOnly or ctx._settings.HUDEnabled == false) and ctx._mobile == true and ui.IsOpen ~= true and window.Visible == false and not ctx._destroyed and (not ctx._keyGateEnabled or ctx._keyUnlocked == true)
 			if __W.mobileOpenButton.Visible ~= shouldShow then
 				__W.mobileOpenButton.Visible = shouldShow
 				if shouldShow and ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion then
@@ -5243,11 +5259,11 @@ __onrusha_modules["Core/Window"] = function()
 			if not matching then return end
 			local delta = input.Position - mobileButtonDragStart
 			if delta.Magnitude > 7 then mobileButtonMoved = true end
-			local camera = workspace.CurrentCamera
-			local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
+			local viewport = screenGui.AbsoluteSize
+			if viewport.X < 80 or viewport.Y < 80 then return end
 			local buttonSize = __W.mobileOpenButton.AbsoluteSize
 			local right = math.clamp(viewport.X + mobileButtonStartPosition.X.Offset + delta.X, buttonSize.X + 8, viewport.X - 8)
-			local bottom = math.clamp(viewport.Y + mobileButtonStartPosition.Y.Offset + delta.Y, buttonSize.Y + 8, viewport.Y - 8)
+			local bottom = math.clamp(viewport.Y * mobileButtonStartPosition.Y.Scale + mobileButtonStartPosition.Y.Offset + delta.Y, buttonSize.Y + 8, viewport.Y - 8)
 			__W.mobileOpenButton.Position = UDim2.new(1, right - viewport.X, 1, bottom - viewport.Y)
 		end))
 		cleanup:Add(UserInputService.InputEnded:Connect(function(input)
@@ -5671,7 +5687,7 @@ __onrusha_modules["Core/Window"] = function()
 				__W.sidebar.Visible = true
 				__W.main.Visible = true
 				if ctx.Effects then ctx.Effects:Set(ctx._settings.BackgroundEffect or options.BackgroundEffect or "Starfall") end
-				if ctx._settings.BlurEnabled and not ctx._settings.LowPerformance then
+				if not ctx._phoneOnly and ctx._settings.BlurEnabled and not ctx._settings.LowPerformance then
 					if not ctx._blur or not ctx._blur.Parent then ctx._blur = Instance.new("BlurEffect"); ctx._blur.Name = "OnrushaLocalBlur" end
 					ctx._blur.Parent = Lighting
 					ctx._blur.Enabled = true
@@ -5745,7 +5761,7 @@ __onrusha_modules["Core/Window"] = function()
 					if not ctx.Orbit then settled() end
 				end)
 				if ctx.Orbit then ctx.Orbit.afterClose(settled) end
-				if not ctx.Orbit and ui.Notify then ui:Notify({ Title = "Menu hidden", Description = "Press " .. (ctx._toggleKey and ctx._toggleKey ~= Enum.KeyCode.Unknown and ctx._toggleKey.Name or "the menu key") .. " to open the menu again.", Duration = 4, Type = "Info", _NoSound = false }) end
+				if not ctx._phoneOnly and not ctx.Orbit and ui.Notify then ui:Notify({ Title = "Menu hidden", Description = "Press " .. (ctx._toggleKey and ctx._toggleKey ~= Enum.KeyCode.Unknown and ctx._toggleKey.Name or "the menu key") .. " to open the menu again.", Duration = 4, Type = "Info", _NoSound = false }) end
 			end
 			return ui
 		end
@@ -5829,6 +5845,7 @@ __onrusha_modules["Core/Window"] = function()
 			local scale = first == ui and second or first
 			scale = math.clamp(tonumber(scale) or 1, 0.65, 1.02)
 			ctx._scale = scale
+			if ctx._phoneOnly and ctx.RefreshViewportLayout then ctx.RefreshViewportLayout(false) return ui end
 			local effectiveScale = scale * (ctx._viewportScale or 1)
 			tween(ctx, __W.uiScale, 0.24, { Scale = effectiveScale })
 			return ui
@@ -5836,6 +5853,7 @@ __onrusha_modules["Core/Window"] = function()
 		function ui.SetPosition(first, second)
 			local position = first == ui and second or first
 			assert(typeof(position) == "UDim2", "SetPosition expects UDim2")
+			if ctx._phoneOnly then position = UDim2.fromScale(0.5,0.5) end
 			window.Position = position; ctx._restPosition = position
 			return ui
 		end
@@ -7388,15 +7406,26 @@ __onrusha_modules["Core/Window"] = function()
 			local camera = workspace.CurrentCamera
 			if not camera then return end
 			local viewport = screenGui.AbsoluteSize.X>0 and screenGui.AbsoluteSize or camera.ViewportSize
-			local mobile = viewport.X < 760 or viewport.Y < 560 or (UserInputService.TouchEnabled and viewport.X < 1024)
-			local compactMobile = mobile and viewport.X < 520
+			if viewport.X <= 0 or viewport.Y <= 0 then return end
+			local mobile = ctx._phoneOnly or viewport.X < 760 or viewport.Y < 560 or (UserInputService.TouchEnabled and viewport.X < 1024)
+			local compactMobile = ctx._phoneOnly or (mobile and viewport.X < 520)
 			local phoneTouchLayout = UserInputService.TouchEnabled and math.min(viewport.X, viewport.Y) < 520
 			local sidebarRatio = compactMobile and 0.14 or mobile and 0.22 or 0.245
-			local horizontalNavigation = ctx._settings.NavigationPosition == "Top" or ctx._settings.NavigationPosition == "Bottom"
+			local horizontalNavigation = not ctx._phoneOnly and (ctx._settings.NavigationPosition == "Top" or ctx._settings.NavigationPosition == "Bottom")
 			local nextRatio
 			local baseSize
 			local viewportFitScale = 1
-			if mobile then
+			if ctx._phoneOnly then
+				baseSize,viewportFitScale = ctx.PhoneWindow(viewport,ctx._scale)
+				nextRatio = UDim2.fromOffset(baseSize.X,baseSize.Y)
+				if ctx._phoneViewport ~= viewport then
+					ctx._phoneViewport = viewport
+					window.Position = UDim2.fromScale(0.5,0.5)
+					ctx._restPosition = window.Position
+					__W.mobileOpenButton.Position = UDim2.new(1,-12,0,60)
+				end
+				animateLayout = false
+			elseif mobile then
 				local sizeX, sizeY = 0.96, math.min(.92,1-96/viewport.Y)
 				baseSize = Vector2.new(math.min(1280, math.max(280, viewport.X * sizeX)), math.min(900, math.max(230, viewport.Y * sizeY)))
 				nextRatio = UDim2.fromOffset(baseSize.X, baseSize.Y)
@@ -7411,7 +7440,7 @@ __onrusha_modules["Core/Window"] = function()
 			end
 			ctx._viewportScale = viewportFitScale
 			ctx._windowBaseSize = baseSize
-			local effectiveScale = mobile and math.clamp(ctx._scale or 0.96, 0.90, 1) or (ctx._scale * viewportFitScale)
+			local effectiveScale = ctx._phoneOnly and ctx._scale * viewportFitScale or mobile and math.clamp(ctx._scale or 0.96, 0.90, 1) or (ctx._scale * viewportFitScale)
 			local canAnimateResize = animateLayout == true and ctx._windowRatio ~= nil and ui.IsOpen == true and not ctx._settings.ReducedMotion and ctx._settings.AnimationsEnabled
 			ctx._windowRatio = nextRatio
 			if animateLayout == true then tween(ctx, __W.uiScale, 0.2, { Scale = effectiveScale }) else __W.uiScale.Scale = effectiveScale end
@@ -7433,7 +7462,11 @@ __onrusha_modules["Core/Window"] = function()
 			local oneColumn = mobile or (contentWidth * (1 - layoutSidebarRatio) * effectiveScale - 30) < 520
 			if animateLayout and ctx._oneColumn ~= nil and not mobile then oneColumn = ctx._oneColumn end
 			ctx._oneColumn = oneColumn
-			if mobile then
+			if ctx._phoneOnly then
+				__W.topbar.Size = UDim2.new(1,-30,0,36)
+				__W.pageSubtitle.Visible = false
+				__W.searchFrame.Visible = false
+			elseif mobile then
 				__W.topbar.Size = UDim2.new(1, -30, 0, 67)
 				__W.pageTitle.Size = UDim2.new(1, -58, 0, 23)
 				__W.pageSubtitle.Visible = false
@@ -7535,6 +7568,9 @@ __onrusha_modules["Core/Window"] = function()
 		cleanup:Add(UserInputService.InputEnded:Connect(function(input)
 			if resizeDragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then ctx._finishWindowResize() end
 		end))
+		if ctx._phoneOnly then
+			cleanup:Add(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(__W.updateViewport))
+		end
 		if workspace.CurrentCamera then cleanup:Add(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(__W.updateViewport)) end
 		cleanup:Add(UserInputService:GetPropertyChangedSignal("TouchEnabled"):Connect(__W.updateViewport))
 		__W.updateViewport()
@@ -7845,7 +7881,7 @@ __onrusha_modules["Core/Window"] = function()
 				if ctx._keyGateEnabled and not ctx._keyUnlocked then ui.IsOpen=false; window.Visible=false else ui:SetOpen(options.Open~=false) end
 			end })
 		end
-		if options.Workspace ~= false then
+		if not ctx._phoneOnly and options.Workspace ~= false then
 			ctx.Orbit = __require("Core/Orbit")(ui,ctx,make)
 		end
 		Window._activeUI = ui
