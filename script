@@ -5650,6 +5650,10 @@ __onrusha_modules["Core/Window"] = function()
 
 			if value and ctx._keyGateEnabled and not ctx._keyUnlocked then return ui end
 			if ui.IsOpen == value then return ui end
+			local wasOpen = ui.IsOpen == true
+			if value then
+				__W.clearCloseHint()
+			end
 			local reversing = ctx._menuTransitioning
 			local opacity = window.Visible and 1 - window.GroupTransparency or 0
 			if not value and ctx.CloseCommandDeck then ctx.CloseCommandDeck(false) end
@@ -5675,6 +5679,9 @@ __onrusha_modules["Core/Window"] = function()
 				ctx._menuTransitioning = false
 				if ctx.UpdateHUDVisibility then ctx.UpdateHUDVisibility() end
 				if __W.updateMobileOpenButton then __W.updateMobileOpenButton() end
+				if wasOpen and not value and not ui.IsOpen and not ctx._destroying then
+					__W.showCloseHint()
+				end
 			end
 			if __W.updateMobileOpenButton then __W.updateMobileOpenButton() end
 			if value then
@@ -5761,7 +5768,6 @@ __onrusha_modules["Core/Window"] = function()
 					if not ctx.Orbit then settled() end
 				end)
 				if ctx.Orbit then ctx.Orbit.afterClose(settled) end
-				if not ctx._phoneOnly and not ctx.Orbit and ui.Notify then ui:Notify({ Title = "Menu hidden", Description = "Press " .. (ctx._toggleKey and ctx._toggleKey ~= Enum.KeyCode.Unknown and ctx._toggleKey.Name or "the menu key") .. " to open the menu again.", Duration = 4, Type = "Info", _NoSound = false }) end
 			end
 			return ui
 		end
@@ -5839,6 +5845,9 @@ __onrusha_modules["Core/Window"] = function()
 			if first == ui then key = second else key = first end
 			assert(key == nil or (typeof(key) == "EnumItem" and key.EnumType == Enum.KeyCode), "Toggle key must be an Enum.KeyCode or nil")
 			ctx._toggleKey = key
+			if __W.closeHint and __W.closeHint.Parent then
+				__W.showCloseHint()
+			end
 			return ui
 		end
 		function ui.SetScale(first, second)
@@ -5899,28 +5908,62 @@ __onrusha_modules["Core/Window"] = function()
 		function ui.SetAnimationsEnabled(first, second) local value; if first == ui then value = second else value = first end; ctx._settings.AnimationsEnabled = value ~= false; return ui end
 		function ui.SetAnimationSpeed(first, second) ctx._settings.AnimationSpeed = math.clamp(tonumber(first == ui and second or first) or 1, 0.2, 2.5); return ui end
 		ctx._notifications = {}
+		function __W.clearCloseHint()
+			local hint = __W.closeHint
+			__W.closeHint = nil
+			if hint and hint.Parent then
+				__W.dismissNotification(hint, true)
+			end
+		end
+		function __W.showCloseHint()
+			__W.clearCloseHint()
+			local key = ctx._toggleKey
+			local mobile = ctx._phoneOnly
+			local shortcut = not mobile and key and key.Name ~= "Unknown" and key.Name or nil
+			local message = "No menu shortcut is set."
+			if mobile then
+				message = "Tap the Onrusha button to reopen the menu."
+			elseif shortcut then
+				message = "Press " .. shortcut .. " to reopen the menu."
+			end
+			__W.closeHint = ui:Notify({
+				Title = "Menu closed", Description = message,
+				Duration = 5, Type = "Info", _Shortcut = shortcut, _NoSound = true,
+			})
+		end
 		function __W.refreshNotifications()
-			for index, toast in ipairs(ctx._notifications) do
-				if toast and toast.Parent then
-					local toastHeight = toast:GetAttribute("ToastHeight") or 86
-					local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-					local mobile = ctx._mobile == true or viewport.X < 520
-					local bottomOffset = mobile and 10 or 16
-					local gap = mobile and 6 or 10
-					tween(ctx, toast, 0.2, { Position = UDim2.new(1, mobile and -10 or -16, 1, -(bottomOffset + ((index - 1) * (toastHeight + gap)))) })
+			local viewport = screenGui.AbsoluteSize
+			local mobile = ctx._mobile or viewport.X < 520
+			local gap = mobile and 8 or 10
+			local bottom = mobile and 10 or 16
+			local button = __W.mobileOpenButton
+			if mobile and button and button.Visible then
+				local above = viewport.Y - (button.AbsolutePosition.Y - screenGui.AbsolutePosition.Y) + gap
+				if above > bottom and above + 84 < viewport.Y then
+					bottom = above
+				end
+			end
+			for _, toast in ipairs(ctx._notifications) do
+				if toast.Parent then
+					tween(ctx, toast, 0.2, { Position = UDim2.new(1, mobile and -10 or -16, 1, -bottom) })
+					bottom += toast.Size.Y.Offset + gap
 				end
 			end
 		end
 		function __W.dismissNotification(toast, immediate)
 			if not toast or not toast.Parent or toast:GetAttribute("Closing") then return end
 			toast:SetAttribute("Closing", true)
+			if __W.closeHint == toast then
+				__W.closeHint = nil
+			end
 			local activeToastTween = ctx._activeTweens[toast]
 			if activeToastTween then pcall(function() activeToastTween:Cancel() end); ctx._activeTweens[toast] = nil end
 			for i = #ctx._notifications, 1, -1 do
 				if ctx._notifications[i] == toast then table.remove(ctx._notifications, i); break end
 			end
 			__W.refreshNotifications()
-			if immediate or not ctx._settings.AnimationsEnabled or ctx._settings.ReducedMotion then
+			if immediate or not ctx._settings.AnimationsEnabled or ctx._settings.ReducedMotion
+				or ctx._settings.LowPerformance or (ctx.Motion and ctx.Motion.Quality == "Minimal") then
 				toast:Destroy()
 				return
 			end
@@ -5944,14 +5987,16 @@ __onrusha_modules["Core/Window"] = function()
 			local config = first == ui and second or first
 			config = type(config) == "table" and config or { Description = tostring(config or "") }
 			local kind = tostring(config.Type or "Info")
-			local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+			local viewport = screenGui.AbsoluteSize
 			local mobile = ctx._mobile == true or viewport.X < 520
-			local toastWidth = math.max(196, math.min(mobile and 268 or 360, viewport.X - 28))
-			local toastHeight = mobile and 66 or 86
+			local toastWidth = math.clamp(viewport.X - 28, 180, mobile and 318 or 374)
+			local hasBody = tostring(config.Description or "") ~= ""
+			local toastHeight = hasBody and (mobile and 84 or 94) or (mobile and 58 or 68)
+			local shortcut = config._Shortcut
+			local left = mobile and 48 or 62
 			local paletteToken = kind == "Success" and "Success" or kind == "Warning" and "Warning" or kind == "Error" and "Error" or "Accent"
 			local accentGetter = function(palette) return palette[paletteToken] or palette.Accent end
 			local glyphText = kind == "Success" and "✓" or kind == "Warning" and "!" or kind == "Error" and "×" or "i"
-			local categoryText = string.upper(kind == "Success" and "SUCCESS" or kind == "Warning" and "WARNING" or kind == "Error" and "ERROR" or kind == "Info" and "INFO" or kind)
 			local toast = make("Frame", { Name = "Notification", BackgroundTransparency = 0.025, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, toastWidth + 26, 1, -16), Size = UDim2.fromOffset(toastWidth, toastHeight), ClipsDescendants = true, ZIndex = 80 }, screenGui)
 			toast:SetAttribute("ToastHeight", toastHeight)
 			theme:Bind(toast, { BackgroundColor3 = "Card" })
@@ -5960,9 +6005,16 @@ __onrusha_modules["Core/Window"] = function()
 			corner(borderFrame, 11)
 			local border = make("UIStroke", { Thickness = 1, Transparency = 0.22 }, borderFrame)
 			theme:Bind(border, { Color = function(palette) return (palette[paletteToken] or palette.Accent):Lerp(palette.Border, 0.65) end })
-			local accentRail = make("Frame", { Name = "AccentRail", Position = UDim2.fromOffset(1, 11), Size = UDim2.new(0, 3, 1, -22), BorderSizePixel = 0, ZIndex = 82 }, toast)
-			theme:Bind(accentRail, { BackgroundColor3 = accentGetter }); corner(accentRail, 3)
-			local iconBox = make("Frame", { Name = "IconBadge", Position = UDim2.fromOffset(mobile and 10 or 13, mobile and 9 or 15), Size = UDim2.fromOffset(mobile and 27 or 35, mobile and 27 or 35), BorderSizePixel = 0, ZIndex = 82 }, toast)
+			local wash = make("Frame", {
+				Name = "Tint", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.91,
+				BorderSizePixel = 0, ZIndex = 81,
+			}, toast)
+			corner(wash, 12)
+			theme:Bind(wash, { BackgroundColor3 = accentGetter })
+			make("UIGradient", {
+				Rotation = 18, Transparency = NumberSequence.new(0, 1),
+			}, wash)
+			local iconBox = make("Frame", { Name = "IconBadge", Position = UDim2.fromOffset(mobile and 11 or 15, mobile and 13 or 16), Size = UDim2.fromOffset(mobile and 27 or 35, mobile and 27 or 35), BorderSizePixel = 0, ZIndex = 82 }, toast)
 			theme:Bind(iconBox, { BackgroundColor3 = function(palette) return (palette[paletteToken] or palette.Accent):Lerp(palette.Card, 0.82) end })
 			corner(iconBox, 10)
 			local iconStroke = make("UIStroke", { Thickness = 1, Transparency = 0.5 }, iconBox); theme:Bind(iconStroke, { Color = accentGetter })
@@ -5970,24 +6022,34 @@ __onrusha_modules["Core/Window"] = function()
 			theme:Bind(glyph, { TextColor3 = accentGetter })
 			local titleLabel = themedText(toast, theme, tostring(config.Title or "Onrusha"), mobile and 12 or 14, "Text", true)
 			titleLabel.Name = "NotificationTitle"
-			titleLabel.Position = UDim2.fromOffset(mobile and 44 or 59, mobile and 6 or 9)
-			titleLabel.Size = UDim2.new(1, mobile and -91 or -124, 0, 17)
+			titleLabel.Position = UDim2.fromOffset(left, hasBody and (mobile and 10 or 13) or (toastHeight - 22) / 2)
+			titleLabel.Size = UDim2.new(1, -left - 43, 0, 21)
 			titleLabel.ZIndex = 83
-			titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
-			local category = make("TextLabel", { Name = "NotificationCategory", BackgroundTransparency = 1, Text = categoryText, Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, TextTruncate = Enum.TextTruncate.AtEnd }, toast)
-			category.Position = UDim2.fromOffset(mobile and 44 or 59, mobile and 22 or 28)
-			category.Size = UDim2.new(1, mobile and -55 or -78, 0, 10)
-			category.ZIndex = 83
-			theme:Bind(category, { TextColor3 = accentGetter })
-			local description = themedText(toast, theme, tostring(config.Description or ""), mobile and 10 or 12, "SecondaryText", false)
+			local description = themedText(toast, theme, tostring(config.Description or ""), mobile and 11 or 12, "SecondaryText", false)
 			description.Name = "NotificationDescription"
-			description.Position = UDim2.fromOffset(mobile and 44 or 59, mobile and 34 or 43)
-			description.Size = UDim2.new(1, mobile and -54 or -75, 0, mobile and 20 or 27)
+			description.Position = UDim2.fromOffset(left, mobile and 34 or 39)
+			description.Size = UDim2.new(1, -left - 14, 0, mobile and 36 or 40)
 			description.TextWrapped = true
 			description.TextTruncate = Enum.TextTruncate.AtEnd
 			description.TextYAlignment = Enum.TextYAlignment.Top
 			description.ZIndex = 83
-			local dismissButton = make("TextButton", { Name = "Dismiss", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -9, 0, 8), Size = UDim2.fromOffset(19, 19), BackgroundTransparency = 0.12, BorderSizePixel = 0, AutoButtonColor = false, Text = "×", Font = Enum.Font.GothamMedium, TextSize = 15, ZIndex = 84 }, toast)
+			if shortcut then
+				local badgeWidth = math.clamp(#shortcut * 8 + 16, 30, 114)
+				if toastWidth - left - badgeWidth >= 191 then
+					titleLabel.Size = UDim2.new(1, -left - badgeWidth - 52, 0, 21)
+					local badge = make("TextLabel", {
+						Name = "MenuShortcut", Text = shortcut, Font = Enum.Font.GothamMedium,
+						TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd, BorderSizePixel = 0,
+						Position = UDim2.new(1, -badgeWidth - 45, 0, 13),
+						Size = UDim2.fromOffset(badgeWidth, 21), ZIndex = 83,
+					}, toast)
+					corner(badge, 6)
+					theme:Bind(badge, { BackgroundColor3 = "Hover", TextColor3 = "Text" })
+					local rim = make("UIStroke", { ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 0.6 }, badge)
+					theme:Bind(rim, { Color = accentGetter })
+				end
+			end
+			local dismissButton = make("TextButton", { Name = "Dismiss", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromOffset(25, 25), BackgroundTransparency = 0.12, BorderSizePixel = 0, AutoButtonColor = false, Text = "×", Font = Enum.Font.GothamMedium, TextSize = 15, ZIndex = 84 }, toast)
 			theme:Bind(dismissButton, { BackgroundColor3 = "Hover", TextColor3 = "SecondaryText" }); corner(dismissButton, 6)
 			local dismissStroke = make("UIStroke", { Thickness = 1, Transparency = 0.7 }, dismissButton); theme:Bind(dismissStroke, { Color = "Border" })
 			local progressTrack = make("Frame", { Name = "LifetimeTrack", Position = UDim2.new(0, 12, 1, -4), Size = UDim2.new(1, -24, 0, 2), BackgroundTransparency = 0.48, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 82 }, toast)
@@ -5995,15 +6057,21 @@ __onrusha_modules["Core/Window"] = function()
 			local progressFill = make("Frame", { Name = "LifetimeProgress", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 0.06, BorderSizePixel = 0, ZIndex = 83 }, progressTrack)
 			theme:Bind(progressFill, { BackgroundColor3 = accentGetter }); corner(progressFill, 2)
 			table.insert(ctx._notifications, 1, toast)
-			while #ctx._notifications > (mobile and 2 or 4) do
+			local capacity = math.clamp(math.floor((viewport.Y - 16) / (toastHeight + 10)), 1, mobile and 2 or 4)
+			while #ctx._notifications > capacity do
 				local oldest = table.remove(ctx._notifications)
-				if oldest and oldest.Parent then oldest:Destroy() end
+				if oldest then
+					__W.dismissNotification(oldest, true)
+				end
 			end
 			__W.refreshNotifications()
 			if not config._NoSound and ctx.PlaySound then ctx.PlaySound("Notification") end
 			local duration = math.clamp(tonumber(config.Duration) or 3, 0.7, 20)
-			local progressTween = TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { Size = UDim2.new(0, 0, 1, 0) })
-			progressTween:Play()
+			if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion
+				and not ctx._settings.LowPerformance and not (ctx.Motion and ctx.Motion.Quality == "Minimal") then
+				local progressTween = TweenService:Create(progressFill, TweenInfo.new(duration, Enum.EasingStyle.Linear), { Size = UDim2.new(0, 0, 1, 0) })
+				progressTween:Play()
+			end
 			dismissButton.Activated:Connect(function() __W.dismissNotification(toast, false) end)
 			dismissButton.MouseEnter:Connect(function() if toast.Parent then tween(ctx, dismissButton, 0.1, { BackgroundColor3 = theme:Get().Hover }); tween(ctx, dismissStroke, 0.1, { Transparency = 0.3 }) end end)
 			dismissButton.MouseLeave:Connect(function() if toast.Parent then tween(ctx, dismissButton, 0.1, { BackgroundColor3 = theme:Get().Card }); tween(ctx, dismissStroke, 0.1, { Transparency = 0.7 }) end end)
@@ -7097,7 +7165,7 @@ __onrusha_modules["Core/Window"] = function()
 			if ctx._destroyed or ctx._destroying then return end
 			ctx._destroying = true
 			if Window._activeUI == ui then Window._activeUI = nil end
-			-- Выключаем активные переключатели до уничтожения компонентов, чтобы их OnChanged остановили пользовательские циклы.
+			-- Disable active toggles before teardown so their OnChanged callbacks can stop user loops.
 			for _, component in pairs(ctx._components) do
 				if component and not component._destroyed and type(component.Get) == "function" and type(component.Set) == "function" then
 					local kind = component.Type
@@ -10371,6 +10439,19 @@ return function(ui, ctx, make)
 	veil.Size = scale(1, 1)
 	veil.ZIndex = 0
 	veil.Visible = false
+	-- Extend only the decorative frame into the top bar, keeping the menu coordinate system.
+	do
+		local function fitVeil()
+			local ok, inset = pcall(function()
+				return game:GetService("GuiService"):GetGuiInset()
+			end)
+			local top = ok and inset and math.max(0, inset.Y) or 0
+			veil.Position = offset(0, -top)
+			veil.Size = UDim2.new(1, 0, 1, top)
+		end
+		fitVeil()
+		clean:Add(screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitVeil))
+	end
 	local vignette = true
 	for _, angle in ipairs({ 0, 90 }) do
 		local layer = box(veil, 0, 0, 0, 0, bg)
