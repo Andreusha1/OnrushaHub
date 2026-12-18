@@ -2296,76 +2296,137 @@ __onrusha_modules["Core/KeyGate"] = function()
 		end
 		ui.KeyGate = { Enabled = ctx._keyGateEnabled, IsUnlocked = function() return not ctx._keyGateEnabled or ctx._keyUnlocked == true end }
 
-		local keyOverlay = make("Frame", { Name = "KeyGateOverlay", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(4, 5, 8), BackgroundTransparency = 0.2, BorderSizePixel = 0, Visible = false, ZIndex = 90 }, ctx.ScreenGui)
-		local function makeKeyRing(name, size, transparency)
-			local ring = make("Frame", { Name = name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 90 }, keyOverlay)
-			corner(ring, size)
-			local ringStroke = make("UIStroke", { Thickness = 1, Transparency = transparency }, ring)
-			theme:Bind(ringStroke, { Color = "Accent" })
-			return ring
+		-- The backdrop extends behind the top bar. Controls stay in safe coordinates.
+		local keyOverlay = make("Frame", {
+			Name = "KeyGateOverlay", Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Color3.fromRGB(4, 6, 12), BackgroundTransparency = 0.2,
+			BorderSizePixel = 0, Visible = false, ZIndex = 90,
+		}, screenGui)
+		local safe = make("Frame", {
+			Name = "KeySafeArea", Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1, ZIndex = 90,
+		}, keyOverlay)
+		local function fade(frame, angle, edge, center)
+			make("UIGradient", {
+				Rotation = angle,
+				Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, edge),
+					NumberSequenceKeypoint.new(0.5, center),
+					NumberSequenceKeypoint.new(1, edge),
+				}),
+			}, frame)
 		end
-		makeKeyRing("KeyAtmosphereRingOuter", 640, 0.975)
-		makeKeyRing("KeyAtmosphereRingInner", 520, 0.96)
-		local keyGlow = make("Frame", { Name = "KeyPanelGlow", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(544, 496), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 90 }, keyOverlay)
-		corner(keyGlow, 22)
-		local keyGlowStroke = make("UIStroke", { Thickness = 7, Transparency = 0.93 }, keyGlow); theme:Bind(keyGlowStroke, { Color = "Accent" })
-		local keyPanel = make("Frame", { Name = "KeyGatePanel", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(0, 520, 0, 472), BackgroundTransparency = 0.015, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 91 }, keyOverlay)
-		theme:Bind(keyPanel, { BackgroundColor3 = "Background" })
-		corner(keyPanel, 15)
-		make("UISizeConstraint", { MinSize = Vector2.new(280, 400), MaxSize = Vector2.new(560, 500) }, keyPanel)
-		local keyPanelScale = make("UIScale", { Scale = 0.92 }, keyPanel)
-		local keyBorder = make("UIStroke", { Thickness = 1.2, Transparency = 0.18 }, keyPanel); theme:Bind(keyBorder, { Color = "Border" })
-		local keyGradient = make("UIGradient", { Rotation = 90 }, keyPanel); theme:Bind(keyGradient, { Color = function(palette) return ColorSequence.new(palette.Card, palette.Background) end })
-		local topAccent = make("Frame", { Name = "TopAccent", Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 3), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(topAccent, { BackgroundColor3 = "Accent" }); corner(topAccent, 2)
-		make("UIGradient", { Rotation = 0, Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(0.5, 0), NumberSequenceKeypoint.new(1, 0.2) }) }, topAccent)
-		local mark = make("Frame", { Name = "KeyGateAvatarHolder", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 20), Size = UDim2.fromOffset(72, 72), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 92 }, keyPanel)
-		make("ImageLabel", { Name = "KeyGateAvatar", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(72, 72), BackgroundTransparency = 1, BorderSizePixel = 0, Image = "rbxassetid://139616299198039", ImageColor3 = Color3.new(1, 1, 1), ScaleType = Enum.ScaleType.Fit, ZIndex = 93 }, mark)
-		local keyEyebrow = themedText(keyPanel, theme, "ONRUSHA  /  ACCESS", 12, "Accent", true); keyEyebrow.TextXAlignment = Enum.TextXAlignment.Center; keyEyebrow.Position = UDim2.new(0, 18, 0, 97); keyEyebrow.Size = UDim2.new(1, -36, 0, 16); keyEyebrow.ZIndex = 93
-		local keyTitle = themedText(keyPanel, theme, "ONRUSHA", 25, "Text", true); keyTitle.TextXAlignment = Enum.TextXAlignment.Center; keyTitle.Position = UDim2.new(0, 18, 0, 115); keyTitle.Size = UDim2.new(1, -36, 0, 31); keyTitle.ZIndex = 93
-		local keySubtitle = themedText(keyPanel, theme, "Enter your key to continue.", 16, "SecondaryText", false); keySubtitle.TextXAlignment = Enum.TextXAlignment.Center; keySubtitle.Position = UDim2.new(0, 18, 0, 149); keySubtitle.Size = UDim2.new(1, -36, 0, 22); keySubtitle.ZIndex = 93
-		local keyStatusShell = make("Frame", { Name = "KeyStatusShell", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 172), Size = UDim2.fromOffset(178, 25), BackgroundTransparency = 0.08, BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyStatusShell, { BackgroundColor3 = "Card" }); corner(keyStatusShell, 12)
-		local keyStatusStroke = make("UIStroke", { Thickness = 1, Transparency = 0.6 }, keyStatusShell); theme:Bind(keyStatusStroke, { Color = "Border" })
-		local keyStatusDot = make("Frame", { Name = "KeyStatusDot", Position = UDim2.fromOffset(11, 10), Size = UDim2.fromOffset(5, 5), BackgroundColor3 = theme:Get().Muted, BorderSizePixel = 0, ZIndex = 94 }, keyStatusShell); corner(keyStatusDot, 10)
-		local keyLockIcon = make("ImageLabel", { Name = "KeyGateLockIcon", Position = UDim2.new(1, -30, 0.5, -10), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, Image = "rbxassetid://135504457058301", ImageColor3 = theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit, ZIndex = 95 }, keyStatusShell)
-		local keyStatus = themedText(keyPanel, theme, "Waiting for key", 13, "SecondaryText", true)
-		keyStatus.TextXAlignment = Enum.TextXAlignment.Center
-		keyStatus.AnchorPoint = Vector2.new(0.5, 0.5)
-		keyStatus.Position = UDim2.new(0.5, 0, 0.5, 0)
-		keyStatus.Size = UDim2.new(1, -36, 0, 18)
-		keyStatus.ZIndex = 93
-		keyStatus.Parent = keyStatusShell
-		local keyInputShell = make("Frame", { Position = UDim2.new(0, 28, 0, 207), Size = UDim2.new(1, -56, 0, 53), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyInputShell, { BackgroundColor3 = "Card" }); corner(keyInputShell, 12)
-		local keyInputStroke = make("UIStroke", { Thickness = 1.2, Transparency = 0.2 }, keyInputShell); theme:Bind(keyInputStroke, { Color = "Border" })
-		local keyInputIcon = make("ImageLabel", { Name = "KeyInputIcon", Position = UDim2.fromOffset(14, 17), Size = UDim2.fromOffset(19, 19), BackgroundTransparency = 1, Image = "rbxassetid://116918931002434", ImageColor3 = theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit, ZIndex = 94 }, keyInputShell)
-		local keyInput = make("TextBox", { Name = "KeyInput", Position = UDim2.fromOffset(43, 0), Size = UDim2.new(1, -58, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "", PlaceholderText = "Enter your access key", ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.GothamMedium, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyInputShell); theme:Bind(keyInput, { TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" })
-		local verifyButton = make("TextButton", { Name = "VerifyKey", Position = UDim2.new(0, 28, 0, 274), Size = UDim2.new(1, -56, 0, 49), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "UNLOCK ONRUSHA", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 92 }, keyPanel); theme:Bind(verifyButton, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(verifyButton, 12)
-		local verifyGradient = make("UIGradient", { Rotation = 0 }, verifyButton); theme:Bind(verifyGradient, { Color = function(palette) return ColorSequence.new(palette.Accent, palette.Hover) end })
-		local keyDivider = make("Frame", { Position = UDim2.new(0, 28, 0, 339), Size = UDim2.new(1, -56, 0, 1), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyDivider, { BackgroundColor3 = "Border" })
-		local discordCaption = themedText(keyPanel, theme, "JOIN THE COMMUNITY FOR A KEY", 13, "SecondaryText", true); discordCaption.TextXAlignment = Enum.TextXAlignment.Center; discordCaption.Position = UDim2.new(0, 28, 0, 350); discordCaption.Size = UDim2.new(1, -56, 0, 16); discordCaption.ZIndex = 93
-		local discordButton = make("TextButton", { Name = "DiscordButton", Position = UDim2.new(0, 28, 0, 371), Size = UDim2.new(1, -56, 0, 41), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "COPY DISCORD INVITE", Font = Enum.Font.GothamMedium, TextScaled = true, ZIndex = 92 }, keyPanel); theme:Bind(discordButton, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(discordButton, 11)
+		fade(keyOverlay, 90, 0, 0.16)
+		-- Paint the light directly on the rounded surface. A child frame
+		-- would extend past the corner radius even with ClipsDescendants.
+		local panelHeight = 370
+		local keyPanel = make("Frame", {
+			Name = "KeyGatePanel", AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(420, panelHeight),
+			BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 91,
+		}, safe)
+		corner(keyPanel, 22)
+		local surface = make("UIGradient", { Rotation = 62 }, keyPanel)
+		theme:Bind(surface, { Color = function(palette)
+			return ColorSequence.new({
+				ColorSequenceKeypoint.new(0, palette.Background:Lerp(palette.Accent, 0.076)),
+				ColorSequenceKeypoint.new(0.46, palette.Background),
+				ColorSequenceKeypoint.new(1, palette.Background:Lerp(palette.Card, 0.25)),
+			})
+		end })
+		local keyPanelScale = make("UIScale", { Scale = 1 }, keyPanel)
+		local keyBorder = make("UIStroke", { Thickness = 1, Transparency = 0.18 }, keyPanel)
+		theme:Bind(keyBorder, { Color = function(palette)
+			return palette.Border:Lerp(palette.Accent, 0.32)
+		end })
+		fade(keyBorder, 66, 0.12, 0.75)
 
-		local discordStroke = make("UIStroke", { Thickness = 1.1, Transparency = 0.25 }, discordButton); theme:Bind(discordStroke, { Color = "Border" })
-		local discordLink = make("TextBox", { Name = "DiscordLink", Position = UDim2.new(0, 28, 0, 415), Size = UDim2.new(1, -56, 0, 27), BackgroundTransparency = 0.24, BorderSizePixel = 0, Text = discordUrl, ClearTextOnFocus = false, TextEditable = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.Gotham, TextScaled = true, TextXAlignment = Enum.TextXAlignment.Center, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyPanel); theme:Bind(discordLink, { BackgroundColor3 = "Card", TextColor3 = "Text" }); corner(discordLink, 7)
+		make("ImageLabel", {
+			Name = "KeyGateAvatar", Position = UDim2.fromOffset(24, 19), Size = UDim2.fromOffset(44, 44),
+			BackgroundTransparency = 1, Image = "rbxassetid://139616299198039",
+			ScaleType = Enum.ScaleType.Fit, ZIndex = 93,
+		}, keyPanel)
+		local brand = themedText(keyPanel, theme, "Onrusha", 15, "Text", true)
+		brand.Position = UDim2.fromOffset(76, 26)
+		brand.Size = UDim2.fromOffset(102, 30)
+		brand.ZIndex = 93
+		local version = themedText(keyPanel, theme, "v" .. ui.Version, 10, "SecondaryText", false)
+		version.TextXAlignment = Enum.TextXAlignment.Right
+		version.Position = UDim2.new(1, -104, 0, 29)
+		version.Size = UDim2.fromOffset(76, 24)
+		version.ZIndex = 93
+
+		local title = themedText(keyPanel, theme, "Enter your key", 25, "Text", true)
+		title.Position = UDim2.fromOffset(28, 82)
+		title.Size = UDim2.new(1, -56, 0, 36)
+		title.ZIndex = 93
+		local keyStatusShell = make("Frame", {
+			Name = "KeyStatusShell", Position = UDim2.fromOffset(28, 184),
+			Size = UDim2.new(1, -56, 0, 36), BackgroundTransparency = 1, ZIndex = 92,
+		}, keyPanel)
+		local keyLockIcon = make("ImageLabel", {
+			Name = "KeyGateLockIcon", Position = UDim2.fromOffset(0, 10), Size = UDim2.fromOffset(16, 16),
+			BackgroundTransparency = 1, Image = "rbxassetid://135504457058301",
+			ImageColor3 = theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit, ZIndex = 95,
+		}, keyStatusShell)
+		local keyStatus = themedText(keyStatusShell, theme, "Waiting for key", 11, "SecondaryText", false)
+		keyStatus.Position = UDim2.fromOffset(23, 0)
+		keyStatus.Size = UDim2.new(1, -23, 1, 0)
+		keyStatus.TextWrapped = true
+		keyStatus.ZIndex = 93
+		local keyInputShell = make("Frame", { Position = UDim2.new(0, 28, 0, 132), Size = UDim2.new(1, -56, 0, 48), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyInputShell, { BackgroundColor3 = "Card" }); corner(keyInputShell, 12)
+		local keyInputStroke = make("UIStroke", { Thickness = 1.2, Transparency = 0.2 }, keyInputShell); theme:Bind(keyInputStroke, { Color = "Border" })
+		make("ImageLabel", { Name = "KeyInputIcon", Position = UDim2.fromOffset(14, 14), Size = UDim2.fromOffset(19, 19), BackgroundTransparency = 1, Image = "rbxassetid://116918931002434", ImageColor3 = theme:Get().SecondaryText, ScaleType = Enum.ScaleType.Fit, ZIndex = 94 }, keyInputShell)
+		local keyInput = make("TextBox", { Name = "KeyInput", Position = UDim2.fromOffset(43, 0), Size = UDim2.new(1, -58, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Text = "", PlaceholderText = "Access key", ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.GothamMedium, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center, ZIndex = 93 }, keyInputShell); theme:Bind(keyInput, { TextColor3 = "Text", PlaceholderColor3 = "SecondaryText" })
+		local verifyButton = make("TextButton", { Name = "VerifyKey", Position = UDim2.new(0, 28, 0, 228), Size = UDim2.new(1, -56, 0, 46), BackgroundTransparency = 0, BorderSizePixel = 0, AutoButtonColor = false, Text = "Unlock", Font = Enum.Font.GothamBold, TextSize = 16, ZIndex = 92 }, keyPanel); theme:Bind(verifyButton, { BackgroundColor3 = "Accent", TextColor3 = "Background" }); corner(verifyButton, 12)
+		make("UIGradient", {
+			Rotation = 78, Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(231, 235, 244)),
+		}, verifyButton)
+		local keyDivider = make("Frame", { Position = UDim2.new(0, 28, 0, 294), Size = UDim2.new(1, -56, 0, 1), BorderSizePixel = 0, ZIndex = 92 }, keyPanel); theme:Bind(keyDivider, { BackgroundColor3 = "Border" })
+		fade(keyDivider, 0, 1, 0)
+		local hint = themedText(keyPanel, theme, "Need a key?", 11, "Text", true)
+		hint.Position = UDim2.fromOffset(28, 308)
+		hint.Size = UDim2.new(1, -208, 0, 32)
+		hint.ZIndex = 93
+		local discordButton = make("TextButton", {
+			Name = "DiscordButton", Position = UDim2.new(1, -172, 0, 307),
+			Size = UDim2.fromOffset(144, 34), BorderSizePixel = 0, AutoButtonColor = false,
+			Text = "Copy Discord invite", Font = Enum.Font.GothamMedium, TextSize = 12, ZIndex = 92,
+		}, keyPanel)
+		theme:Bind(discordButton, { BackgroundColor3 = "Card", TextColor3 = "Text" })
+		corner(discordButton, 9)
+		local discordStroke = make("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = 1, Transparency = 0.25,
+		}, discordButton)
+		theme:Bind(discordStroke, { Color = "Border" })
+		local discordLink = make("TextBox", {
+			Name = "DiscordLink", Position = UDim2.fromOffset(28, 342), Size = UDim2.new(1, -56, 0, 18),
+			BackgroundTransparency = 1, Text = discordUrl, ClearTextOnFocus = false, TextEditable = false,
+			TextTruncate = Enum.TextTruncate.AtEnd, Font = Enum.Font.Gotham, TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 93,
+		}, keyPanel)
+		theme:Bind(discordLink, { TextColor3 = "SecondaryText" })
 		cleanup:Add(discordLink:GetPropertyChangedSignal("Text"):Connect(function()
 			if discordLink.Parent and discordLink.Text ~= discordUrl then discordLink.Text = discordUrl end
 		end))
-		local discordmaxsize = Instance.new("UITextSizeConstraint")
-		discordmaxsize.MaxTextSize = 15
-		discordmaxsize.Parent = discordLink
-		local discordbuttonmax = discordmaxsize:Clone()
-		discordbuttonmax.Parent = discordButton
-		discordbuttonmax.MaxTextSize = 13
-		local keyFooter = themedText(keyPanel, theme, "ONRUSHA  /  CLIENT INTERFACE  /  v" .. ui.Version, 11, "Muted", true); keyFooter.TextXAlignment = Enum.TextXAlignment.Center; keyFooter.Position = UDim2.new(0, 28, 0, 447); keyFooter.Size = UDim2.new(1, -56, 0, 16); keyFooter.ZIndex = 93
-
 		local function tryClipboard(value)
-			for _, env in ipairs(executorEnvironments()) do
-				local clipboard = env.setclipboard or env.toclipboard
-				if type(clipboard) == "function" then
-					local ok = pcall(clipboard, value)
-					if ok then return true end
+			local environments = executorEnvironments()
+			local tried = {}
+			local available = false
+			for _, name in ipairs({ "setclipboard", "toclipboard" }) do
+				for _, env in ipairs(environments) do
+					local clipboard = env[name]
+					if type(clipboard) == "function" and not tried[clipboard] then
+						tried[clipboard] = true
+						available = true
+						local ok, result = pcall(clipboard, value)
+						if ok and result ~= false then
+							return true
+						end
+					end
 				end
 			end
-			return false
+			return false, available
 		end
 		local unlockInProgress = false
 
@@ -2501,9 +2562,6 @@ __onrusha_modules["Core/KeyGate"] = function()
 
 			keyStatus.Text = message
 			keyStatus.TextColor3 = color
-			keyStatusDot.BackgroundColor3 = color
-			keyStatusStroke.Color = color
-			keyStatusStroke.Transparency = success == nil and 0.6 or 0.36
 			keyLockIcon.Image = success == true and "rbxassetid://126931549237422" or "rbxassetid://135504457058301"
 			keyLockIcon.ImageColor3 = success == true and Color3.fromRGB(105, 225, 160) or color
 		end
@@ -2554,11 +2612,11 @@ __onrusha_modules["Core/KeyGate"] = function()
 			saveLicenseKey(key)
 
 			setLicenseStatus("Access granted", true)
-			verifyButton.Text = "ACCESS GRANTED"
+			verifyButton.Text = "Access granted"
 			ctx.PlaySound("On")
 
 			tween(ctx, keyPanelScale, 0.2, {
-				Scale = 0.9
+				Scale = (ctx._keyTargetScale or 1) * 0.94
 			})
 
 			tween(ctx, keyOverlay, 0.22, {
@@ -2590,11 +2648,11 @@ __onrusha_modules["Core/KeyGate"] = function()
 					end
 					keyInput.Text = ""
 					verifyButton.Active = true
-					verifyButton.Text = "UNLOCK ONRUSHA"
+					verifyButton.Text = "Unlock"
 					ui:SetOpen(false)
 					keyOverlay.Visible = true
 					keyOverlay.BackgroundTransparency = 1
-					keyPanelScale.Scale = math.max(0.6, (ctx._keyTargetScale or 1) * 0.84)
+					keyPanelScale.Scale = (ctx._keyTargetScale or 1) * 0.94
 					setLicenseStatus("Key expired — get a new key", false)
 					tween(ctx, keyOverlay, 0.22, { BackgroundTransparency = 0.2 })
 					tween(ctx, keyPanelScale, 0.38, { Scale = ctx._keyTargetScale or 1 })
@@ -2635,7 +2693,7 @@ __onrusha_modules["Core/KeyGate"] = function()
 
 			unlockInProgress = true
 			verifyButton.Active = false
-			verifyButton.Text = "CHECKING..."
+			verifyButton.Text = "Checking..."
 			setLicenseStatus("Checking key with server...", nil)
 
 			task.spawn(function()
@@ -2648,7 +2706,7 @@ __onrusha_modules["Core/KeyGate"] = function()
 
 				unlockInProgress = false
 				verifyButton.Active = true
-				verifyButton.Text = "UNLOCK ONRUSHA"
+				verifyButton.Text = "Unlock"
 				keyInput.Text = ""
 
 				if not callOK then
@@ -2686,60 +2744,73 @@ __onrusha_modules["Core/KeyGate"] = function()
 		cleanup:Add(verifyButton.Activated:Connect(attemptKeyUnlock))
 		cleanup:Add(keyInput.Focused:Connect(function() tween(ctx, keyInputStroke, 0.14, { Color = theme:Get().Accent, Transparency = 0.05 }); tween(ctx, keyInputShell, 0.14, { BackgroundColor3 = theme:Get().Hover }) end))
 		cleanup:Add(keyInput.FocusLost:Connect(function(enterPressed) tween(ctx, keyInputStroke, 0.14, { Color = theme:Get().Border, Transparency = 0.2 }); tween(ctx, keyInputShell, 0.14, { BackgroundColor3 = theme:Get().Card }); if enterPressed then attemptKeyUnlock() end end))
-		cleanup:Add(verifyButton.MouseEnter:Connect(function() tween(ctx, verifyButton, 0.12, { BackgroundColor3 = theme:Get().Hover }); tween(ctx, keyBorder, 0.12, { Transparency = 0.05 }) end))
+		cleanup:Add(verifyButton.MouseEnter:Connect(function() tween(ctx, verifyButton, 0.16, { BackgroundColor3 = theme:Get().Accent:Lerp(theme:Get().Background, 0.12) }); tween(ctx, keyBorder, 0.12, { Transparency = 0.05 }) end))
 		cleanup:Add(verifyButton.MouseLeave:Connect(function() tween(ctx, verifyButton, 0.12, { BackgroundColor3 = theme:Get().Accent }); tween(ctx, keyBorder, 0.12, { Transparency = 0.18 }) end))
 		cleanup:Add(discordButton.MouseEnter:Connect(function() tween(ctx, discordButton, 0.12, { BackgroundColor3 = theme:Get().Hover }); tween(ctx, discordStroke, 0.12, { Color = theme:Get().Accent, Transparency = 0.2 }) end))
 		cleanup:Add(discordButton.MouseLeave:Connect(function() tween(ctx, discordButton, 0.12, { BackgroundColor3 = theme:Get().Card }); tween(ctx, discordStroke, 0.12, { Color = theme:Get().Border, Transparency = 0.25 }) end))
 		cleanup:Add(discordButton.Activated:Connect(function()
-			if tryClipboard(discordUrl) then
-				keyStatus.Text = "Discord invite copied"
-				keyStatus.TextColor3 = Color3.fromRGB(105, 225, 160)
-			else
-				keyStatus.Text = "Link selected below — press Ctrl+C"
-				keyStatus.TextColor3 = theme:Get().SecondaryText
-				discordLink:CaptureFocus()
-				discordLink.SelectionStart = 1
-				discordLink.CursorPosition = #discordUrl + 1
+			local copied, available = tryClipboard(discordUrl)
+			local title = "Discord invite copied"
+			local message = "Paste the link into your browser to join."
+			if not copied then
+				title = "Copy the invite manually"
+				message = available and "Clipboard access failed. Copy the link below the button."
+					or "Your executor doesn't support setclipboard. Copy the link manually."
 			end
-			ctx.PlaySound("Notification")
+			local notice = ui:Notify({
+				Type = copied and "Success" or "Warning",
+				Title = title, Description = message, Duration = copied and 3 or 6,
+			})
+			-- Sibling ordering places standard notifications behind the access screen.
+			if notice and notice.Parent then
+				notice.ZIndex = keyOverlay.ZIndex + 1
+			end
+			if not copied then
+				discordLink:CaptureFocus()
+				discordLink.CursorPosition = #discordUrl + 1
+				discordLink.SelectionStart = 1
+			end
 		end))
 		cleanup:Add(keyInput:GetPropertyChangedSignal("Text"):Connect(function()
 			if not ctx._keyUnlocked then
 				keyStatus.Text = "Waiting for key"
-				keyStatus.TextColor3 = theme:Get().Muted
-				keyStatusDot.BackgroundColor3 = theme:Get().Muted
-				keyStatusStroke.Color = theme:Get().Border
-				keyStatusStroke.Transparency = 0.6
+				keyStatus.TextColor3 = theme:Get().SecondaryText
+				keyLockIcon.ImageColor3 = theme:Get().SecondaryText
 			end
 		end))
+		local entrance
 		local function updateKeyGateLayout()
-			local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-			local targetScale
-			if viewport.Y < 480 and viewport.X >= 600 then
-				keyPanel.Size = UDim2.new(0.88, 0, 0, 472)
-				targetScale = math.clamp((viewport.Y - 14) / 472, 0.68, 1)
-			elseif viewport.X < 480 then
-				keyPanel.Size = UDim2.new(0.92, 0, 0, 472)
-				targetScale = math.clamp((viewport.Y - 24) / 472, 0.70, 1)
-			else
-				keyPanel.Size = UDim2.new(0, math.min(520, viewport.X - 48), 0, 472)
-				targetScale = math.clamp((viewport.Y - 30) / 472, 0.72, 1)
+			local viewport = screenGui.AbsoluteSize
+			if viewport.X <= 0 or viewport.Y <= 0 then return end
+			local ok, inset = pcall(function()
+				return game:GetService("GuiService"):GetGuiInset()
+			end)
+			local top = ok and inset and not screenGui.IgnoreGuiInset and math.max(0, inset.Y) or 0
+			keyOverlay.Position = UDim2.fromOffset(0, -top)
+			keyOverlay.Size = UDim2.new(1, 0, 1, top)
+			safe.Position = UDim2.fromOffset(0, top)
+			safe.Size = UDim2.new(1, 0, 1, -top)
+			local width = math.clamp(viewport.X - 28, 310, 420)
+			local target = math.max(0.01, math.min(1, (viewport.X - 16) / width, (viewport.Y - 16) / panelHeight))
+			if entrance then
+				entrance:Cancel()
+				entrance = nil
 			end
-			ctx._keyTargetScale = targetScale
-			keyPanelScale.Scale = targetScale
-			keyGlow.Size = UDim2.new(keyPanel.Size.X.Scale, keyPanel.Size.X.Offset + 24, 0, 496)
+			keyPanel.Size = UDim2.fromOffset(width, panelHeight)
+			ctx._keyTargetScale = target
+			keyPanelScale.Scale = target
 		end
-		if workspace.CurrentCamera then cleanup:Add(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateKeyGateLayout)) end
-		cleanup:Add(UserInputService:GetPropertyChangedSignal("TouchEnabled"):Connect(updateKeyGateLayout))
+		cleanup:Add(screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateKeyGateLayout))
+		cleanup:Add(screenGui:GetPropertyChangedSignal("AbsolutePosition"):Connect(updateKeyGateLayout))
 		updateKeyGateLayout()
 		if ctx._keyGateEnabled and savedKey ~= "" then task.defer(attemptKeyUnlock) end
 		if ctx._keyGateEnabled then
 			keyOverlay.Visible = true
 			local targetScale = ctx._keyTargetScale or 1
-			keyPanel.Rotation = -1.2
-			keyPanelScale.Scale = math.max(0.6, targetScale * 0.84)
-			tween(ctx, keyPanelScale, 0.38, { Scale = targetScale })
-			if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion then TweenService:Create(keyPanel, TweenInfo.new(0.38, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Rotation = 0 }):Play() else keyPanel.Rotation = 0 end
+			if ctx._settings.AnimationsEnabled and not ctx._settings.ReducedMotion and not ctx._settings.LowPerformance then
+				keyPanelScale.Scale = targetScale * 0.94
+				entrance = tween(ctx, keyPanelScale, 0.32, { Scale = targetScale })
+			end
 		end
 	end
 end
